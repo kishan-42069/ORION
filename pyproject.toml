@@ -20,6 +20,9 @@ dependencies = [
     # Reranker
     "FlagEmbedding>=1.2.0",
     "numpy>=1.26.0",
+    # Document loaders
+    "pypdf>=4.0.0",
+    "beautifulsoup4>=4.12.0",
 ]
 
 [project.optional-dependencies]

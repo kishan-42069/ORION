@@ -14,9 +14,9 @@
 | Phase 1 | Foundation, Schemas & Custom DAG Engine (44 unit tests passing) | Completed ✅ |
 | Phase 2 | Model Gateway & Vector Store Adapters (74 tests passing) | Completed ✅ |
 | Phase 3 | Task Profiler & Strategy Routing (90 tests passing) | Completed ✅ |
-| **Phase 4** | **Reasoning Compiler & Dynamic DAG Topologies** | **In Progress** |
-| Phase 5 | Ingestion, Hybrid Search & Adaptive RAG Controller | Pending |
-| Phase 6 | Async Execution Runtime & State Engine (Topological scheduler) | Pending |
+| Phase 4 | Reasoning Compiler & Dynamic DAG Topologies (115 tests passing) | Completed ✅ |
+| Phase 5 | Ingestion, Hybrid Search & Adaptive RAG Controller (149 tests passing) | Completed ✅ |
+| **Phase 6** | **Async Execution Runtime & State Engine (Topological scheduler)** | **Pending** |
 | Phase 7 | Multi-Tier Verifier & Selective Replanner | Pending |
 | Phase 8 | Provenance-Grounded Final Synthesizer | Pending |
 | Phase 9 | Comprehensive Benchmark Harness & Baselines | Pending |
@@ -49,7 +49,7 @@ Phase 1 establishes the mathematical and structural backbone of the entire syste
   - `src/adaptive_compiler/api/`
   - `src/adaptive_compiler/cli/`
   - `tests/unit/`, `tests/integration/`, `tests/property/`
-- [x] User runs `uv sync` in the terminal to initialize virtual environment.
+  - `docker/`
 
 ### Step 1.2: Core Domain Enums & Data Contracts (`domain/`)
 - [x] Implement `src/adaptive_compiler/domain/enums.py`:
@@ -62,108 +62,135 @@ Phase 1 establishes the mathematical and structural backbone of the entire syste
   - `FailureClass`: `SYNTAX_ERROR`, `SCHEMA_VIOLATION`, `EVIDENCE_MISSING`, `CONTRADICTORY_EVIDENCE`, `TIMEOUT`, `LOGICAL_FALLACY`, `UNKNOWN`.
 - [x] Implement `src/adaptive_compiler/domain/models.py`:
   - `Budget`: `max_tokens: int`, `max_llm_calls: int`, `max_retrieval_rounds: int`, `timeout_seconds: float`.
-  - `TaskProfile`: `task_id: str`, `raw_task: str`, `task_type: TaskType`, `complexity_score: float [0.0, 1.0]`, `uncertainty_score: float [0.0, 1.0]`, `knowledge_freshness_needed: bool`, `retrieval_need: RetrievalNeed`, `budget_allocation: Budget`, `metadata: dict[str, Any]`.
-  - `ExecutionNode`: `node_id: str`, `node_type: NodeType`, `dependencies: set[str]`, `status: NodeStatus`, `budget: Budget`, `input_payload: dict[str, Any]`, `output_payload: dict[str, Any] | None`, `error: str | None`, `duration_seconds: float | None`, `token_usage: dict[str, int]`.
-  - `ExecutionGraphModel`: Serialized representation of nodes and adjacency dependencies.
-  - `ExecutionTrace`: Immutable log capturing profile, graph structure, node run records, total tokens, and total latency.
+  - `TaskProfile`: Validated output of the profiler with complexity/uncertainty scores.
+  - `ExecutionNode`: Single graph node with strict state machine transitions (`PENDING -> RUNNING -> COMPLETED/FAILED/SKIPPED`).
+  - `ExecutionGraphModel`: Pydantic representation for graph serialization.
+  - `ExecutionTrace`: Run telemetry and resource tracking.
 - [x] Implement `src/adaptive_compiler/domain/rag_models.py`:
-  - `EvidenceChunk`: `chunk_id: str` (SHA-256), `document_id: str`, `content: str`, `metadata: dict[str, Any]`, `dense_score: float | None`, `lexical_score: float | None`, `rerank_score: float | None`.
-  - `EvidenceAssessment`: `state: SufficiencyState`, `grounded_claims: list[str]`, `unsupported_claims: list[str]`, `contradictions: list[dict[str, str]]`, `missing_information_queries: list[str]`, `confidence_score: float`.
+  - `EvidenceChunk`: Automated SHA-256 chunk hashing, dense/lexical/rerank scores.
+  - `EvidenceAssessment`: `state: SufficiencyState`, `grounded_claims: list[dict[str, str]]`, `contradictions: list[dict[str, str]]`, `missing_information_queries: list[str]`, `confidence_score: float`.
   - `QueryPlan`: `task_id: str`, `retrieval_route: RetrievalRoute`, `sub_queries: list[str]`, `step_index: int`, `max_rounds: int`.
 
 ### Step 1.3: Custom DAG Engine (`runtime/graph.py`)
 - [x] Implement `src/adaptive_compiler/runtime/graph.py`:
-  - Zero-external framework core using standard `graphlib.TopologicalSorter`.
+  - Zero-external-framework core using standard `graphlib.TopologicalSorter`.
   - `DAG`:
     - `add_node(node: ExecutionNode)`: Adds node and validates identity.
-    - `add_edge(from_node_id: str, to_node_id: str)`: Registers dependency and performs cycle detection using DFS or TopologicalSorter preparation check.
+    - `add_edge(from_node_id: str, to_node_id: str)`: Registers dependency and performs cycle detection.
     - `get_topological_order() -> list[str]`: Returns valid linear order.
     - `get_independent_batches() -> list[list[str]]`: Groups nodes by topological tier for parallel execution.
-    - `update_node_status(node_id: str, status: NodeStatus)`: Enforces valid state machine transitions (`PENDING` -> `RUNNING` -> `COMPLETED`/`FAILED`/`SKIPPED`).
+    - `update_node_status(node_id: str, status: NodeStatus)`: Enforces valid state machine transitions.
     - `to_mermaid() -> str`: Generates clean, standard Mermaid flowchart syntax (`graph TD`).
-    - `to_model() -> ExecutionGraphModel` & `from_model(model: ExecutionGraphModel) -> DAG`: Lossless serialization/deserialization.
+    - `to_model() -> ExecutionGraphModel` & `from_model(model: ExecutionGraphModel) -> DAG`: Lossless serialization.
 
-### Step 1.4: Unit Tests & Schema Verification (`tests/unit/`)
-- [x] Implement `tests/conftest.py` with standard sample fixtures.
-- [x] Implement `tests/unit/test_domain_models.py`:
-  - Validation of score boundaries $[0.0, 1.0]$.
-  - Immutability and ID uniqueness.
-  - Serialization to/from JSON.
-- [x] Implement `tests/unit/test_graph.py`:
-  - Topological ordering verification across linear, diamond, and multi-branch DAGs.
-  - Cycle detection: Immediate 2-node cycle and multi-hop transitive cycle raise descriptive errors.
-  - Node state transitions and invalid transition rejections.
-  - Mermaid diagram generation correctness.
-- [x] User runs `pytest tests/unit` (44/44 passing) and `mypy --strict src/` to verify zero errors and complete pass.
+### Step 1.4: Unit Tests (`tests/unit/`)
+- [x] Implement `tests/unit/test_domain_models.py` (20 tests).
+- [x] Implement `tests/unit/test_graph.py` (24 tests).
+- [x] Verify all 44 unit tests pass with strict typing.
 
 ---
 
-
 ## 3. Phase 2 Detailed Breakdown: Model Gateway & Vector Store Adapters
 
-Phase 2 establishes the external communication layer: model-agnostic LLM interface (LiteLLM), PostgreSQL + pgvector storage and hybrid retrieval, BGE-M3 embeddings, and cross-encoder reranker.
+Phase 2 establishes the physical infrastructure connectors: unified LiteLLM client for local Ollama/vLLM models and external cloud providers, PostgreSQL + pgvector async storage adapter, BGE-M3 embeddings, and BGE cross-encoder reranker.
 
-### Step 2.1: Dependency Specification
-- [x] Update `pyproject.toml` with `litellm`, `asyncpg`, `pgvector`, `sentence-transformers`, `FlagEmbedding`, `numpy`, and `pytest-mock`.
-- [x] User runs `uv sync --extra dev` in terminal to sync dependencies into the environment.
+### Step 2.1: Local Infrastructure (`docker/`)
+- [x] `docker/docker-compose.yml`: PostgreSQL 16 + pgvector, Redis, Ollama.
+- [x] `docker/init_db.sql`: Schema DDL with HNSW vector index and FTS GIN index.
 
 ### Step 2.2: Unified Model Gateway (`adapters/llm.py`)
-- [x] Implement `LLMGateway`:
-  - Unified `complete()` and `complete_structured()` methods via `litellm`.
-  - JSON Schema injection for local Ollama/vLLM models without native JSON mode.
-  - Token and latency tracking.
+- [x] LiteLLM async wrapper with structured JSON schema injection and fence stripping.
 
-### Step 2.3: Storage Adapter (`adapters/storage.py`)
-- [x] Implement `StorageAdapter`:
-  - `asyncpg` connection pool lifecycle (`connect()`, `close()`).
-  - DDL initialization: `vector` extension, `documents` table, `chunks` table, HNSW cosine index, FTS GIN index.
-  - Document and chunk upsert methods (single and transactional batch).
-  - Dense vector cosine similarity search.
-  - Full-text search using `ts_rank` and `plainto_tsquery`.
+### Step 2.3: PostgreSQL + pgvector Storage Adapter (`adapters/storage.py`)
+- [x] Connection pooling, transactional batch upserts, dense cosine search, lexical FTS search.
 
-### Step 2.4: Embedding Adapter (`adapters/embeddings.py`)
-- [x] Implement `EmbeddingAdapter`:
-  - Lazy loading of `BAAI/bge-m3` via Sentence Transformers.
-  - Batched vector encoding with L2 normalization.
-  - Query embedding and dimension inspection.
+### Step 2.4: BGE-M3 Dense Embedding Adapter (`adapters/embeddings.py`)
+- [x] Sentence Transformers wrapper with lazy loading and L2 normalization.
 
-### Step 2.5: Cross-Encoder Reranker (`adapters/reranker.py`)
-- [x] Implement `RerankerAdapter`:
-  - Lazy loading of `BAAI/bge-reranker-large` via FlagEmbedding.
-  - Passage scoring and chunk reranking by descending score.
+### Step 2.5: BGE-Reranker-Large Cross-Encoder Adapter (`adapters/reranker.py`)
+- [x] FlagEmbedding cross-encoder wrapper with lazy loading.
 
 ### Step 2.6: Integration Test Suite (`tests/integration/`)
-- [x] Implement `tests/integration/test_llm_adapter.py` (chat completion, structured outputs, markdown fence stripping).
-- [x] Implement `tests/integration/test_embeddings_reranker.py` (lazy loading, batch embedding, reranking sort order).
-- [x] Implement `tests/integration/test_storage_adapter.py` (connection pool lifecycle, DDL execution, upserts, dense & lexical searches).
-- [x] User runs `uv run pytest tests/` in terminal to verify all tests pass (74/74 passing).
+- [x] 30 integration tests verifying LLM completions, storage operations, embeddings, and reranker (74 total tests passing).
 
+---
 
 ## 4. Phase 3 Detailed Breakdown: Task Profiler & Dynamic Strategy Selection
 
 Phase 3 establishes the task profiling layer: dual-path classification (fast regex & rule heuristics, followed by model-assisted classification), and dynamic resource budget allocation.
 
 ### Step 3.1: Fast Heuristic Rules (`profiler/heuristic.py`)
-- [x] Implement `HeuristicResult` and `apply_heuristics()`:
-  - Fast regex matching for arithmetic, equations, code syntax, greetings, freshness terms, and attachments.
-  - Zero token cost, sub-millisecond execution.
+- [x] Regex matching for arithmetic, equations, code syntax, greetings, freshness terms, attachments.
 
 ### Step 3.2: Model-Assisted Classifier (`profiler/classifier.py`)
-- [x] Implement `TaskClassifier`:
-  - Structured Pydantic schema `ClassifierOutput`.
-  - JSON schema prompt augmentation via `LLMGateway`.
-  - Deterministic temperature 0.0 classification for ambiguous requests.
+- [x] Structured Pydantic schema `ClassifierOutput`, deterministic temperature 0.0 classification.
 
 ### Step 3.3: Unified Profiling Service (`profiler/service.py`)
-- [x] Implement `TaskProfiler` and `allocate_budget()`:
-  - Heuristic filter first; fallback to classifier if inconclusive.
-  - Dynamic budget allocation based on task type, complexity, and retrieval need.
-  - User constraint overrides.
+- [x] Heuristic filter first; fallback to classifier if inconclusive. Dynamic budget allocation.
 
 ### Step 3.4: Unit Tests (`tests/unit/test_profiler.py`)
-- [x] 16 comprehensive unit tests verifying heuristic matches, classifier invocations, budget scaling, and service fallbacks (100% pass rate).
+- [x] 16 unit tests (90 total tests passing).
 
-## 5. Operational Rules & Verification Protocol
+---
+
+## 5. Phase 4 Detailed Breakdown: Reasoning Compiler & Dynamic Topologies
+
+Phase 4 establishes the reasoning compiler that maps a `TaskProfile` to one of four budgeted execution topologies:
+- Direct Path (1-3 nodes)
+- Reasoning-Only Chain (7 nodes with parallel decomposition and comparison)
+- Adaptive RAG Path (7 nodes pipeline)
+- Hybrid Decomposed Path (9 nodes combining parallel reasoning and retrieval)
+
+### Step 4.1: Topologies Builder (`compiler/strategies.py`)
+- [x] Four builder functions mapping task complexity and type to distinct DAG architectures with explicit token/timeout budgets per node.
+
+### Step 4.2: Reasoning Compiler (`compiler/compiler.py`)
+- [x] Strategy router mapping `TaskProfile` to concrete execution graphs with budget allocation.
+
+### Step 4.3: Unit Tests (`tests/unit/test_compiler.py`)
+- [x] 25 unit tests (115 total tests passing).
+
+---
+
+## 6. Phase 5 Detailed Breakdown: Adaptive RAG Subsystem
+
+Phase 5 establishes the complete retrieval pipeline: document loaders, chunking, concurrent hybrid search with Reciprocal Rank Fusion, cross-encoder reranking, query planning, evidence sufficiency evaluation, and bounded iterative retrieval loops.
+
+### Step 5.1: Ingestion & Chunking (`rag/ingestion.py`)
+- [x] Markdown header splitting, PDF loader, TXT loader, HTML loader with script/style stripping.
+- [x] Sliding-window token chunker with configurable size and overlap.
+- [x] Deterministic SHA-256 chunk IDs and metadata preservation.
+
+### Step 5.2: Hybrid Search & Reciprocal Rank Fusion (`rag/hybrid_search.py`)
+- [x] Concurrent dense vector search + lexical FTS search via `asyncio.gather`.
+- [x] Reciprocal Rank Fusion ($k=60$) score accumulation and ranking.
+
+### Step 5.3: Cross-Encoder Reranking & Deduplication (`rag/rerank.py`)
+- [x] BGE-reranker cross-encoder scoring.
+- [x] Semantic deduplication (cosine similarity $> 0.92$).
+- [x] Lexical deduplication (Jaccard token overlap $> 0.85$).
+
+### Step 5.4: Query Planner (`rag/query_planner.py`)
+- [x] Multi-query generator (3–5 diverse variations).
+- [x] Query rewriter for clarity and retrieval-friendliness.
+- [x] Multi-hop query decomposer producing ordered sub-queries.
+
+### Step 5.5: Evidence Sufficiency & Stop Conditions (`rag/sufficiency.py`)
+- [x] LLM sufficiency evaluation producing `EvidenceAssessment`.
+- [x] Four prioritized stop conditions: SUFFICIENT, max rounds, budget exhausted, diminishing returns ($\epsilon=0.05$).
+- [x] Marginal information gain calculation across retrieval rounds.
+
+### Step 5.6: Adaptive RAG Controller (`rag/controller.py`)
+- [x] Orchestrates bounded retrieval loop: `QueryPlan -> [hybrid_search -> rerank -> sufficiency] * <= max_rounds`.
+- [x] Adversarial defense: wraps chunks in isolated `<evidence id="..." source="...">` XML blocks.
+- [x] Handles `NO_RETRIEVAL`, `SINGLE_RETRIEVAL`, `MULTI_QUERY`, and `DECOMPOSED_RETRIEVAL`.
+
+### Step 5.7: Unit Tests (`tests/unit/test_rag.py`)
+- [x] 34 unit tests covering ingestion, hybrid search, reranking, query planning, sufficiency evaluation, and controller orchestration (149 total tests passing).
+
+---
+
+## 7. Operational Rules & Verification Protocol
 - **Code Comments:** Kept minimal — strictly explaining what the file does, what the class/function does, and non-obvious logic.
 - **Commands:** All setup, package installs, and test runs are handed to the user to execute directly in the terminal to conserve context and tokens.
 - **Strict Typing:** All modules must pass `mypy --strict` with zero type errors.
