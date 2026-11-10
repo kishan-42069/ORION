@@ -13,8 +13,8 @@
 |---|---|---|
 | Phase 1 | Foundation, Schemas & Custom DAG Engine (44 unit tests passing) | Completed ✅ |
 | Phase 2 | Model Gateway & Vector Store Adapters (74 tests passing) | Completed ✅ |
-| **Phase 3** | **Task Profiler & Strategy Routing (Heuristics + Classifier)** | **In Progress** |
-| Phase 4 | Reasoning Compiler & Dynamic DAG Topologies | Pending |
+| Phase 3 | Task Profiler & Strategy Routing (90 tests passing) | Completed ✅ |
+| **Phase 4** | **Reasoning Compiler & Dynamic DAG Topologies** | **In Progress** |
 | Phase 5 | Ingestion, Hybrid Search & Adaptive RAG Controller | Pending |
 | Phase 6 | Async Execution Runtime & State Engine (Topological scheduler) | Pending |
 | Phase 7 | Multi-Tier Verifier & Selective Replanner | Pending |
@@ -138,7 +138,32 @@ Phase 2 establishes the external communication layer: model-agnostic LLM interfa
 - [x] Implement `tests/integration/test_storage_adapter.py` (connection pool lifecycle, DDL execution, upserts, dense & lexical searches).
 - [x] User runs `uv run pytest tests/` in terminal to verify all tests pass (74/74 passing).
 
-## 4. Operational Rules & Verification Protocol
+
+## 4. Phase 3 Detailed Breakdown: Task Profiler & Dynamic Strategy Selection
+
+Phase 3 establishes the task profiling layer: dual-path classification (fast regex & rule heuristics, followed by model-assisted classification), and dynamic resource budget allocation.
+
+### Step 3.1: Fast Heuristic Rules (`profiler/heuristic.py`)
+- [x] Implement `HeuristicResult` and `apply_heuristics()`:
+  - Fast regex matching for arithmetic, equations, code syntax, greetings, freshness terms, and attachments.
+  - Zero token cost, sub-millisecond execution.
+
+### Step 3.2: Model-Assisted Classifier (`profiler/classifier.py`)
+- [x] Implement `TaskClassifier`:
+  - Structured Pydantic schema `ClassifierOutput`.
+  - JSON schema prompt augmentation via `LLMGateway`.
+  - Deterministic temperature 0.0 classification for ambiguous requests.
+
+### Step 3.3: Unified Profiling Service (`profiler/service.py`)
+- [x] Implement `TaskProfiler` and `allocate_budget()`:
+  - Heuristic filter first; fallback to classifier if inconclusive.
+  - Dynamic budget allocation based on task type, complexity, and retrieval need.
+  - User constraint overrides.
+
+### Step 3.4: Unit Tests (`tests/unit/test_profiler.py`)
+- [x] 16 comprehensive unit tests verifying heuristic matches, classifier invocations, budget scaling, and service fallbacks (100% pass rate).
+
+## 5. Operational Rules & Verification Protocol
 - **Code Comments:** Kept minimal — strictly explaining what the file does, what the class/function does, and non-obvious logic.
 - **Commands:** All setup, package installs, and test runs are handed to the user to execute directly in the terminal to conserve context and tokens.
 - **Strict Typing:** All modules must pass `mypy --strict` with zero type errors.
