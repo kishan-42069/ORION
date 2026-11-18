@@ -141,9 +141,11 @@ async def synthesize(
             f"Question: {query}\n\nAnswer:"
         )
 
-    answer_text, tokens = await llm.complete(
+    response = await llm.complete(
         messages=[{"role": "user", "content": prompt}],
     )
+    answer_text = response.content
+    tokens = response.total_tokens
 
     citations, invalid = extract_citations(answer_text, safe_chunks)
 
