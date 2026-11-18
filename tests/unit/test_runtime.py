@@ -398,28 +398,50 @@ class TestExecuteVerify:
     @pytest.mark.asyncio
     async def test_verify_empty_answer_fails_checks(self) -> None:
         from adaptive_compiler.runtime.executors.verify import execute_verify
+        from adaptive_compiler.verifier.deterministic import DeterministicResult
+        from adaptive_compiler.verifier.service import VerificationResult
 
         node = _node("v1", node_type=NodeType.VERIFY, deps=["s1"])
         ctx = _ctx()
-        ctx.add_output("s1", {"answer": ""})  # empty
+        ctx.add_output("s1", {"answer": ""})
 
-        result = await execute_verify(node, ctx, _services())
-        # Empty answer → not passed, issues list non-empty
+        fake_result = VerificationResult(
+            tier1=DeterministicResult(passed=False, issues=["Answer is empty."], checks_run=[]),
+            tier2=None, tier3=None,
+            overall_passed=False, failure_summary="Answer is empty.",
+        )
+        svc = _services()
+        svc.gateway = AsyncMock()
+        with patch(
+            "adaptive_compiler.runtime.executors.verify.VerifierService.verify",
+            new=AsyncMock(return_value=fake_result),
+        ):
+            result = await execute_verify(node, ctx, svc)
         assert result.output.get("passed") is False
-        assert len(result.output.get("issues", [])) > 0
 
     @pytest.mark.asyncio
     async def test_verify_valid_answer_passes_non_empty(self) -> None:
         from adaptive_compiler.runtime.executors.verify import execute_verify
+        from adaptive_compiler.verifier.deterministic import DeterministicResult
+        from adaptive_compiler.verifier.service import VerificationResult
 
         node = _node("v1", node_type=NodeType.VERIFY, deps=["s1"])
         ctx = _ctx()
         ctx.add_output("s1", {"answer": "The capital of France is Paris."})
 
-        result = await execute_verify(node, ctx, _services())
-        # Valid multi-word answer → passed, no issues
+        fake_result = VerificationResult(
+            tier1=DeterministicResult(passed=True, issues=[], checks_run=[]),
+            tier2=None, tier3=None,
+            overall_passed=True, failure_summary="",
+        )
+        svc = _services()
+        svc.gateway = AsyncMock()
+        with patch(
+            "adaptive_compiler.runtime.executors.verify.VerifierService.verify",
+            new=AsyncMock(return_value=fake_result),
+        ):
+            result = await execute_verify(node, ctx, svc)
         assert result.output.get("passed") is True
-        assert result.output.get("issues") == []
 
 
 # ---------------------------------------------------------------------------

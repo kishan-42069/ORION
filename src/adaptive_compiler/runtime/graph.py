@@ -164,6 +164,21 @@ class DAG:
         """Return a snapshot of all nodes keyed by node_id."""
         return dict(self._nodes)
 
+    def has_node(self, node_id: str) -> bool:
+        """Return True if a node with the given ID exists in the DAG."""
+        return node_id in self._nodes
+
+    def force_reset_to_pending(self, node_id: str) -> None:
+        """Force a node back to PENDING regardless of its current status.
+
+        Used exclusively by the selective replanner to re-queue failed or
+        skipped nodes for re-execution without re-creating them.
+        """
+        self._require_node(node_id)
+        self._nodes[node_id] = self._nodes[node_id].model_copy(
+            update={"status": NodeStatus.PENDING}
+        )
+
     def is_complete(self) -> bool:
         """Return True if every node has reached a terminal status."""
         terminal = {NodeStatus.COMPLETED, NodeStatus.FAILED, NodeStatus.SKIPPED}

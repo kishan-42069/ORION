@@ -49,6 +49,7 @@ class ExecutionContext:
         self._retrieval_round_count: int = 0
 
         self._node_records: list[NodeRecord] = []
+        self._replan_count: int = 0
 
         self._lock = threading.Lock()
 
@@ -150,6 +151,22 @@ class ExecutionContext:
     # ------------------------------------------------------------------
     # Trace assembly
     # ------------------------------------------------------------------
+
+    @property
+    def node_records(self) -> list[NodeRecord]:
+        """Return all recorded node execution records (snapshot)."""
+        with self._lock:
+            return list(self._node_records)
+
+    @property
+    def replan_count(self) -> int:
+        """Return the number of replanning cycles that have occurred."""
+        return self._replan_count
+
+    def increment_replan(self) -> None:
+        """Increment the replanning cycle counter."""
+        with self._lock:
+            self._replan_count += 1
 
     def to_trace(
         self,

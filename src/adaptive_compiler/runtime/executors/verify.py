@@ -1,54 +1,18 @@
 """VERIFY node executor.
 
-Performs lightweight deterministic checks on upstream node outputs:
-- Output presence check (node must have produced something)
-- Minimum length guard (non-empty answer)
-- JSON schema check for structured outputs
-- Code syntax check for code answers
-
-LLM-based grounding verification is deferred to Phase 7 (verifier/).
+Delegates to VerifierService for three-tier verification:
+  Tier 1 — deterministic (always)
+  Tier 2 — evidence grounding (when chunks exist in context)
+  Tier 3 — LLM critique (high-complexity + high-uncertainty only)
 """
 
 from __future__ import annotations
 
-import ast
-import json
-
 from adaptive_compiler.domain.models import ExecutionNode
+from adaptive_compiler.domain.rag_models import EvidenceChunk
 from adaptive_compiler.runtime.context import ExecutionContext
 from adaptive_compiler.runtime.executors.base import ExecutorServices, NodeResult
-
-
-def _check_non_empty(text: str) -> str | None:
-    """Return an issue string if text is effectively empty, else None."""
-    stripped = text.strip()
-    if not stripped:
-        return "Output is empty."
-    if len(stripped.split()) < 2:
-        return f"Output suspiciously short ({len(stripped.split())} words)."
-    return None
-
-
-def _check_json_valid(text: str) -> str | None:
-    """Return an issue string if text claims to be JSON but is invalid."""
-    stripped = text.strip()
-    if stripped.startswith("{") or stripped.startswith("["):
-        try:
-            json.loads(stripped)
-        except json.JSONDecodeError as e:
-            return f"Invalid JSON: {e}"
-    return None
-
-
-def _check_python_syntax(text: str) -> str | None:
-    """Return an issue string if text looks like Python but has syntax errors."""
-    if "def " not in text and "import " not in text:
-        return None
-    try:
-        ast.parse(text)
-    except SyntaxError as e:
-        return f"Python syntax error: {e}"
-    return None
+from adaptive_compiler.verifier.service import VerifierService
 
 
 async def execute_verify(
@@ -56,32 +20,44 @@ async def execute_verify(
     context: ExecutionContext,
     services: ExecutorServices,
 ) -> NodeResult:
-    """Run deterministic verification checks on the most recent answer output."""
-    # Find the most recent answer-like output.
+    """Run all applicable verification tiers on the best available answer."""
+    # Collect the best answer text from upstream outputs.
     answer_text = ""
     for payload in context.all_outputs().values():
         if isinstance(payload, dict):
-            # Prefer merged_answer (COMPARE) > answer (SOLVE).
-            for key in ("merged_answer", "answer", "final_answer"):
+            for key in ("merged_answer", "final_answer", "answer"):
                 if key in payload and isinstance(payload[key], str):
                     answer_text = payload[key]
 
-    issues: list[str] = []
+    # Collect evidence chunks from context.
+    chunks: list[EvidenceChunk] = list(context.evidence)
 
-    if not answer_text:
-        issues.append("No answer output found in context from upstream nodes.")
-    else:
-        for checker in (_check_non_empty, _check_json_valid, _check_python_syntax):
-            issue = checker(answer_text)
-            if issue:
-                issues.append(issue)
+    # Build the original query from context profile.
+    query = context.profile.raw_task
 
-    passed = len(issues) == 0
+    svc = VerifierService()
+    result = await svc.verify(
+        answer_text=answer_text,
+        query=query,
+        chunks=chunks,
+        profile=context.profile,
+        llm=services.gateway,
+    )
+
+    # Flatten result for context storage.
+    tier3_tokens = result.tier3.tokens_used if result.tier3 else 0
 
     return NodeResult(
         output={
-            "passed": passed,
-            "issues": issues,
-            "checks_run": ["non_empty", "json_valid", "python_syntax"],
+            "passed": result.overall_passed,
+            "failure_summary": result.failure_summary,
+            "tier1_passed": result.tier1.passed,
+            "tier1_issues": result.tier1.issues,
+            "tier2_coverage": result.tier2.coverage if result.tier2 else None,
+            "tier2_all_supported": result.tier2.all_supported if result.tier2 else None,
+            "tier3_verdict": result.tier3.verdict if result.tier3 else None,
+            "tier3_issues": result.tier3.issues if result.tier3 else [],
         },
+        prompt_tokens=tier3_tokens,
+        completion_tokens=0,
     )
