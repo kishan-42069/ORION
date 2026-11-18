@@ -7,7 +7,7 @@ backbone. No external orchestration framework is used.
 from __future__ import annotations
 
 import graphlib
-from typing import Iterator
+from collections.abc import Iterator
 
 from adaptive_compiler.domain.enums import NodeStatus, NodeType
 from adaptive_compiler.domain.models import Budget, ExecutionGraphModel, ExecutionNode
@@ -159,6 +159,11 @@ class DAG:
         """Return all nodes in insertion order."""
         return list(self._nodes.values())
 
+    @property
+    def nodes(self) -> dict[str, ExecutionNode]:
+        """Return a snapshot of all nodes keyed by node_id."""
+        return dict(self._nodes)
+
     def is_complete(self) -> bool:
         """Return True if every node has reached a terminal status."""
         terminal = {NodeStatus.COMPLETED, NodeStatus.FAILED, NodeStatus.SKIPPED}
@@ -176,7 +181,7 @@ class DAG:
         )
 
     @classmethod
-    def from_model(cls, model: ExecutionGraphModel) -> "DAG":
+    def from_model(cls, model: ExecutionGraphModel) -> DAG:
         """Reconstruct a DAG from a serialised ExecutionGraphModel."""
         dag: DAG = cls()
         for node in model.nodes.values():
