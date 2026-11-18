@@ -7,6 +7,8 @@ outputs and accumulated evidence from context.
 
 from __future__ import annotations
 
+import contextlib
+
 from adaptive_compiler.domain.enums import SufficiencyState
 from adaptive_compiler.domain.models import ExecutionNode
 from adaptive_compiler.domain.rag_models import EvidenceChunk
