@@ -1,37 +1,19 @@
 """SYNTHESIZE node executor.
 
-Assembles the final answer from upstream SOLVE/COMPARE outputs and accumulated
-evidence. Formats citations from the ExecutionContext evidence store.
-Full provenance grounding is implemented in Phase 8 (synthesizer/).
+Calls the final answer generator with provenance tracking, injection
+filtering, and uncertainty disclosure. Reads upstream solve/compare
+outputs and accumulated evidence from context.
 """
 
 from __future__ import annotations
 
-from adaptive_compiler.adapters.llm import LLMConfig
+from adaptive_compiler.domain.enums import SufficiencyState
 from adaptive_compiler.domain.models import ExecutionNode
+from adaptive_compiler.domain.rag_models import EvidenceChunk
 from adaptive_compiler.runtime.context import ExecutionContext
 from adaptive_compiler.runtime.executors.base import ExecutorServices, NodeResult
-
-_SYNTH_SYSTEM = (
-    "You are a final answer synthesizer. Given the question, a draft answer, "
-    "and optional evidence, produce a clear, concise, and complete final answer. "
-    "If evidence is available, cite relevant sources by their evidence IDs in "
-    "[id] format. Do not fabricate citations."
-)
-
-
-def _format_citations(context: ExecutionContext) -> tuple[str, list[str]]:
-    """Build a citations block and list of chunk_ids from context evidence."""
-    chunks = context.evidence[:8]  # cap citation context
-    if not chunks:
-        return "", []
-    lines = ["\nEvidence available for citation:"]
-    ids: list[str] = []
-    for chunk in chunks:
-        cid = chunk.chunk_id[:16]
-        lines.append(f"[{cid}]: {chunk.content[:200]}")
-        ids.append(cid)
-    return "\n".join(lines), ids
+from adaptive_compiler.synthesizer.generator import synthesize
+from adaptive_compiler.synthesizer.uncertainty import assess_uncertainty
 
 
 async def execute_synthesize(
@@ -39,46 +21,50 @@ async def execute_synthesize(
     context: ExecutionContext,
     services: ExecutorServices,
 ) -> NodeResult:
-    """Produce the final grounded answer with optional citations."""
-    task = node.input_payload.get("task", context.profile.raw_task)
+    """Generate the final grounded answer with citations and uncertainty disclosure."""
+    query = context.profile.raw_task
+    chunks: list[EvidenceChunk] = list(context.evidence)
 
-    # Find the best upstream draft answer.
-    draft = ""
+    # Determine sufficiency state from upstream RETRIEVE/RAG context if available.
+    sufficiency_state: SufficiencyState | None = None
     for payload in context.all_outputs().values():
-        if isinstance(payload, dict):
-            for key in ("merged_answer", "answer"):
-                if key in payload and isinstance(payload[key], str):
-                    draft = payload[key]
+        if isinstance(payload, dict) and "sufficiency_state" in payload:
+            with contextlib.suppress(ValueError):
+                sufficiency_state = SufficiencyState(payload["sufficiency_state"])
 
-    citation_block, citation_ids = _format_citations(context)
-    has_citations = bool(citation_block)
-
-    user_msg = f"Question: {task}"
-    if draft:
-        user_msg += f"\n\nDraft answer:\n{draft}"
-    if citation_block:
-        user_msg += citation_block
-
-    cfg = LLMConfig(
-        temperature=0.0,
-        max_tokens=node.budget.max_tokens,
-        timeout=node.budget.timeout_seconds,
+    # Assess uncertainty and build disclosure string.
+    disclosure = assess_uncertainty(
+        sufficiency_state=sufficiency_state,
+        verification_result=None,
+        complexity_score=context.profile.complexity_score,
+        uncertainty_score=context.profile.uncertainty_score,
     )
 
-    response = await services.gateway.complete(
-        messages=[
-            {"role": "system", "content": _SYNTH_SYSTEM},
-            {"role": "user", "content": user_msg},
-        ],
-        config=cfg,
+    result = await synthesize(
+        query=query,
+        chunks=chunks,
+        profile=context.profile,
+        llm=services.gateway,
+        uncertainty_disclosure=disclosure.disclosure,
     )
 
     return NodeResult(
         output={
-            "final_answer": response.content,
-            "citations": citation_ids,
-            "has_evidence_grounding": has_citations,
+            "final_answer": result.grounded_answer,
+            "answer": result.answer,
+            "citations": [
+                {
+                    "doc_index": c.doc_index,
+                    "page": c.page,
+                    "chunk_id": c.chunk_id,
+                }
+                for c in result.citations
+            ],
+            "invalid_citations": result.invalid_citations,
+            "uncertainty_level": disclosure.level,
+            "uncertainty_reasons": disclosure.reasons,
+            "injection_removals": result.injection_removals,
         },
-        prompt_tokens=response.prompt_tokens,
-        completion_tokens=response.completion_tokens,
+        prompt_tokens=result.tokens_used,
+        completion_tokens=0,
     )
