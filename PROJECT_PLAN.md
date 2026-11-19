@@ -19,7 +19,7 @@
 | **Phase 6** | **Async Execution Runtime & State Engine (Topological scheduler)** | **✅ Completed (22 tests)** |
 | **Phase 7** | **Multi-Tier Verifier & Selective Replanner** | **✅ Completed (71 tests)** |
 | **Phase 8** | **Provenance-Grounded Final Synthesizer** | **✅ Completed (39 tests)** |
-| Phase 9 | Comprehensive Benchmark Harness & Baselines | Pending |
+| **Phase 9** | **Comprehensive Benchmark Harness & Baselines** | **✅ Completed (40 tests)** |
 | Phase 10 | FastAPI REST Service, CLI & Tracing Telemetry | Pending |
 
 ---
