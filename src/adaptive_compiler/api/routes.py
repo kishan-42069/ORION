@@ -144,7 +144,7 @@ async def submit_task(
     )
 
     profiler = TaskProfiler(llm_gateway=gateway)
-    profile = profiler.profile(
+    profile = await profiler.profile(
         raw_task=request.query,
         user_constraints=request.constraints,
     )
@@ -189,7 +189,7 @@ async def _run_task(task_id: str, gateway: Any, settings: AppSettings) -> None:
 
     services = ExecutorServices(
         gateway=gateway,
-        profiler=None,
+        profiler=TaskProfiler(llm_gateway=gateway),
         query_planner=None,
         rag_controller=None,
         reranker=None,
@@ -265,7 +265,7 @@ async def get_task_trace(task_id: str) -> TaskTraceResponse:
             status=nr.status.value if hasattr(nr.status, "value") else str(nr.status),
             prompt_tokens=nr.token_usage.get("prompt", 0) if isinstance(nr.token_usage, dict) else 0,
             completion_tokens=nr.token_usage.get("completion", 0) if isinstance(nr.token_usage, dict) else 0,
-            duration_seconds=nr.duration_seconds,
+            duration_seconds=nr.duration_seconds or 0.0,
             error=nr.error,
         )
         for nr in trace.node_records
