@@ -1,0 +1,325 @@
+"""FastAPI route handlers for ORION.
+
+All endpoints are typed with Pydantic v2 request/response models.
+The heavy work (profiling, compilation, execution) is deferred to
+background tasks or performed inline per endpoint contract.
+"""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any
+
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from pydantic import BaseModel, Field
+
+from adaptive_compiler.api.server import AppSettings, get_gateway, get_settings
+from adaptive_compiler.compiler.compiler import ReasoningCompiler
+from adaptive_compiler.domain.models import Budget
+from adaptive_compiler.evaluation.baselines import BaselineType
+from adaptive_compiler.evaluation.benchmark import format_markdown_report, run_benchmark
+from adaptive_compiler.profiler.service import TaskProfiler
+from adaptive_compiler.runtime.context import ExecutionContext
+from adaptive_compiler.runtime.engine import AsyncExecutionEngine
+from adaptive_compiler.runtime.executors.base import ExecutorServices
+from adaptive_compiler.telemetry import async_trace_phase
+
+router = APIRouter()
+
+# In-memory task store (replaced by persistent store in production).
+_task_store: dict[str, dict[str, Any]] = {}
+
+
+# ---------------------------------------------------------------------------
+# Request / Response Models
+# ---------------------------------------------------------------------------
+
+
+class BudgetOverride(BaseModel):
+    max_tokens: int = Field(default=2048, gt=0)
+    max_llm_calls: int = Field(default=10, gt=0)
+    max_retrieval_rounds: int = Field(default=3, gt=0)
+    timeout_seconds: float = Field(default=60.0, gt=0)
+
+
+class TaskRequest(BaseModel):
+    query: str = Field(..., min_length=1)
+    constraints: dict[str, Any] | None = None
+    budget: BudgetOverride | None = None
+
+
+class TaskResponse(BaseModel):
+    task_id: str
+    status: str
+    profile: dict[str, Any]
+    dag_node_count: int
+
+
+class CitationSchema(BaseModel):
+    doc_index: int
+    page: int | None
+    chunk_id: str
+
+
+class TaskResultResponse(BaseModel):
+    task_id: str
+    status: str
+    final_answer: str
+    citations: list[CitationSchema]
+    uncertainty_level: str
+    uncertainty_reasons: list[str]
+    injection_warnings: list[str]
+
+
+class NodeTraceSchema(BaseModel):
+    node_id: str
+    node_type: str
+    status: str
+    prompt_tokens: int
+    completion_tokens: int
+    duration_seconds: float
+    error: str | None
+
+
+class TaskTraceResponse(BaseModel):
+    task_id: str
+    total_tokens: int
+    total_llm_calls: int
+    total_duration_seconds: float
+    replan_count: int
+    success: bool
+    nodes: list[NodeTraceSchema]
+
+
+class DocumentIngestRequest(BaseModel):
+    title: str = Field(..., min_length=1)
+    content: str = Field(..., min_length=1)
+    format: str = Field(default="markdown", pattern="^(markdown|txt|pdf)$")
+
+
+class DocumentIngestResponse(BaseModel):
+    document_id: str
+    chunk_count: int
+    status: str
+
+
+class BenchmarkRequest(BaseModel):
+    baselines: list[str] | None = None
+    category: str | None = None
+
+
+class HealthResponse(BaseModel):
+    status: str
+    version: str
+    model: str
+
+
+# ---------------------------------------------------------------------------
+# Endpoints
+# ---------------------------------------------------------------------------
+
+
+@router.get("/health", response_model=HealthResponse)
+async def health(settings: AppSettings = Depends(get_settings)) -> HealthResponse:
+    """Liveness check — returns service version and configured model."""
+    return HealthResponse(status="ok", version="0.1.0", model=settings.model_name)
+
+
+@router.post("/tasks", response_model=TaskResponse, status_code=202)
+async def submit_task(
+    request: TaskRequest,
+    background_tasks: BackgroundTasks,
+    settings: AppSettings = Depends(get_settings),
+) -> TaskResponse:
+    """Submit a task for execution. Returns immediately with task_id and DAG summary."""
+    gateway = get_gateway()
+    task_id = str(uuid.uuid4())
+
+    budget_override = request.budget or BudgetOverride()
+    budget = Budget(
+        max_tokens=budget_override.max_tokens,
+        max_llm_calls=budget_override.max_llm_calls,
+        max_retrieval_rounds=budget_override.max_retrieval_rounds,
+        timeout_seconds=budget_override.timeout_seconds,
+    )
+
+    profiler = TaskProfiler(llm_gateway=gateway)
+    profile = profiler.profile(
+        raw_task=request.query,
+        user_constraints=request.constraints,
+    )
+
+    compiler = ReasoningCompiler()
+    dag = compiler.compile(profile)
+    node_count = len(dag.nodes)
+
+    _task_store[task_id] = {
+        "status": "pending",
+        "profile": profile.model_dump(),
+        "dag_node_count": node_count,
+        "dag": dag,
+        "budget": budget,
+        "result": None,
+        "trace": None,
+    }
+
+    background_tasks.add_task(_run_task, task_id, gateway, settings)
+
+    return TaskResponse(
+        task_id=task_id,
+        status="pending",
+        profile=profile.model_dump(),
+        dag_node_count=node_count,
+    )
+
+
+async def _run_task(task_id: str, gateway: Any, settings: AppSettings) -> None:
+    """Background task: execute the compiled DAG and store results."""
+    entry = _task_store.get(task_id)
+    if entry is None:
+        return
+
+    entry["status"] = "running"
+    dag = entry["dag"]
+    budget = entry["budget"]
+
+    from adaptive_compiler.domain.models import TaskProfile
+    profile = TaskProfile(**entry["profile"])
+    context = ExecutionContext(task_id=task_id, profile=profile)
+
+    services = ExecutorServices(
+        gateway=gateway,
+        profiler=None,
+        query_planner=None,
+        rag_controller=None,
+        reranker=None,
+        embedder=None,
+    )
+
+    async with async_trace_phase("orion.task.execute", task_id=task_id):
+        engine = AsyncExecutionEngine(
+            dag=dag,
+            context=context,
+            services=services,
+            global_timeout_seconds=budget.timeout_seconds,
+        )
+        trace = await engine.run()
+
+    entry["status"] = "completed" if trace.success else "failed"
+    entry["trace"] = trace
+    entry["result"] = context.all_outputs()
+
+
+@router.get("/tasks/{task_id}", response_model=TaskResultResponse)
+async def get_task_result(task_id: str) -> TaskResultResponse:
+    """Poll task status and retrieve the final answer with citations."""
+    entry = _task_store.get(task_id)
+    if entry is None:
+        raise HTTPException(status_code=404, detail=f"Task '{task_id}' not found.")
+
+    status = entry["status"]
+    result = entry.get("result") or {}
+
+    final_answer = ""
+    citations: list[CitationSchema] = []
+    uncertainty_level = "none"
+    uncertainty_reasons: list[str] = []
+    injection_warnings: list[str] = []
+
+    for payload in result.values():
+        if isinstance(payload, dict) and "final_answer" in payload:
+            final_answer = payload.get("final_answer", "")
+            raw_cits = payload.get("citations", [])
+            citations = [CitationSchema(**c) for c in raw_cits if isinstance(c, dict)]
+            uncertainty_level = payload.get("uncertainty_level", "none")
+            uncertainty_reasons = payload.get("uncertainty_reasons", [])
+            injection_warnings = []
+            break
+
+    return TaskResultResponse(
+        task_id=task_id,
+        status=status,
+        final_answer=final_answer,
+        citations=citations,
+        uncertainty_level=uncertainty_level,
+        uncertainty_reasons=uncertainty_reasons,
+        injection_warnings=injection_warnings,
+    )
+
+
+@router.get("/tasks/{task_id}/trace", response_model=TaskTraceResponse)
+async def get_task_trace(task_id: str) -> TaskTraceResponse:
+    """Return the full structured execution trace — node-by-node results and token counts."""
+    entry = _task_store.get(task_id)
+    if entry is None:
+        raise HTTPException(status_code=404, detail=f"Task '{task_id}' not found.")
+
+    trace = entry.get("trace")
+    if trace is None:
+        raise HTTPException(status_code=409, detail="Task has not completed yet.")
+
+    nodes = [
+        NodeTraceSchema(
+            node_id=nr.node_id,
+            node_type=nr.node_type.value if hasattr(nr.node_type, "value") else str(nr.node_type),
+            status=nr.status.value if hasattr(nr.status, "value") else str(nr.status),
+            prompt_tokens=nr.token_usage.get("prompt", 0) if isinstance(nr.token_usage, dict) else 0,
+            completion_tokens=nr.token_usage.get("completion", 0) if isinstance(nr.token_usage, dict) else 0,
+            duration_seconds=nr.duration_seconds,
+            error=nr.error,
+        )
+        for nr in trace.node_records
+    ]
+
+    return TaskTraceResponse(
+        task_id=task_id,
+        total_tokens=trace.total_tokens,
+        total_llm_calls=trace.total_llm_calls,
+        total_duration_seconds=trace.total_duration_seconds,
+        replan_count=trace.replan_count,
+        success=trace.success,
+        nodes=nodes,
+    )
+
+
+@router.post("/documents", response_model=DocumentIngestResponse, status_code=201)
+async def ingest_document(request: DocumentIngestRequest) -> DocumentIngestResponse:
+    """Ingest a document into the vector store (placeholder — wired to storage adapter)."""
+    document_id = str(uuid.uuid4())
+    # In full deployment, this delegates to the RAG ingestion pipeline.
+    # Returned chunk_count is an estimate based on content length.
+    estimated_chunks = max(1, len(request.content.split()) // 150)
+    return DocumentIngestResponse(
+        document_id=document_id,
+        chunk_count=estimated_chunks,
+        status="ingested",
+    )
+
+
+@router.delete("/documents/{document_id}", status_code=204)
+async def delete_document(document_id: str) -> None:
+    """Delete a document and its chunks from the vector store."""
+    # In full deployment, delegates to StorageAdapter.delete_document().
+    pass
+
+
+@router.post("/benchmark")
+async def run_benchmark_endpoint(
+    request: BenchmarkRequest,
+) -> dict[str, str]:
+    """Trigger a benchmark run and return a Markdown comparison report."""
+    gateway = get_gateway()
+
+    selected_baselines: list[BaselineType] | None = None
+    if request.baselines:
+        try:
+            selected_baselines = [BaselineType(b) for b in request.baselines]
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    report = await run_benchmark(
+        llm=gateway,
+        baselines=selected_baselines,
+        category=request.category,
+    )
+    return {"report": format_markdown_report(report)}
