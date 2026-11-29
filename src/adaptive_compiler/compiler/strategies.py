@@ -32,7 +32,7 @@ def build_direct_path(profile: TaskProfile) -> DAG:
     """
     dag = DAG()
 
-    profile_node = make_node(NodeType.PROFILE, {"max_tokens": 256, "max_llm_calls": 1, "max_retrieval_rounds": 0, "timeout_seconds": 5.0})
+    profile_node = make_node(NodeType.PROFILE, {"max_tokens": 256, "max_llm_calls": 1, "max_retrieval_rounds": 0, "timeout_seconds": 30.0})
     solve_node = make_node(NodeType.SOLVE, {"max_tokens": profile.budget_allocation.max_tokens, "max_llm_calls": profile.budget_allocation.max_llm_calls, "max_retrieval_rounds": 0, "timeout_seconds": profile.budget_allocation.timeout_seconds})
     synthesize_node = make_node(NodeType.SYNTHESIZE, {"max_tokens": 512, "max_llm_calls": 1, "max_retrieval_rounds": 0, "timeout_seconds": 10.0})
 
@@ -63,7 +63,7 @@ def build_reasoning_chain_path(profile: TaskProfile) -> DAG:
     verify_budget = Budget(max_tokens=max(256, int(budget.max_tokens * 0.10)), max_llm_calls=1, max_retrieval_rounds=0, timeout_seconds=15.0)
     synth_budget = Budget(max_tokens=max(512, int(budget.max_tokens * 0.20)), max_llm_calls=1, max_retrieval_rounds=0, timeout_seconds=min(budget.timeout_seconds, 20.0))
 
-    profile_node = make_node(NodeType.PROFILE, {"max_tokens": 256, "max_llm_calls": 1, "max_retrieval_rounds": 0, "timeout_seconds": 5.0})
+    profile_node = make_node(NodeType.PROFILE, {"max_tokens": 256, "max_llm_calls": 1, "max_retrieval_rounds": 0, "timeout_seconds": 30.0})
     decompose_node = make_node(NodeType.DECOMPOSE, {"max_tokens": decompose_budget.max_tokens, "max_llm_calls": decompose_budget.max_llm_calls, "max_retrieval_rounds": 0, "timeout_seconds": decompose_budget.timeout_seconds})
     solve_a = make_node(NodeType.SOLVE, {"max_tokens": solve_budget.max_tokens, "max_llm_calls": solve_budget.max_llm_calls, "max_retrieval_rounds": 0, "timeout_seconds": solve_budget.timeout_seconds})
     solve_b = make_node(NodeType.SOLVE, {"max_tokens": solve_budget.max_tokens, "max_llm_calls": solve_budget.max_llm_calls, "max_retrieval_rounds": 0, "timeout_seconds": solve_budget.timeout_seconds})
@@ -113,7 +113,7 @@ def build_adaptive_rag_path(profile: TaskProfile) -> DAG:
     synth_budget = Budget(max_tokens=max(512, int(budget.max_tokens * 0.50)), max_llm_calls=max(1, budget.max_llm_calls - 3), max_retrieval_rounds=0, timeout_seconds=min(budget.timeout_seconds * 0.4, 30.0))
     critique_budget = Budget(max_tokens=max(256, int(budget.max_tokens * 0.10)), max_llm_calls=1, max_retrieval_rounds=0, timeout_seconds=15.0)
 
-    profile_node = make_node(NodeType.PROFILE, {"max_tokens": 256, "max_llm_calls": 1, "max_retrieval_rounds": 0, "timeout_seconds": 5.0})
+    profile_node = make_node(NodeType.PROFILE, {"max_tokens": 256, "max_llm_calls": 1, "max_retrieval_rounds": 0, "timeout_seconds": 30.0})
     qr_node = make_node(NodeType.QUERY_REWRITE, {"max_tokens": qr_budget.max_tokens, "max_llm_calls": qr_budget.max_llm_calls, "max_retrieval_rounds": 0, "timeout_seconds": qr_budget.timeout_seconds})
     retrieve_node = make_node(NodeType.RETRIEVE, {"max_tokens": retrieve_budget.max_tokens, "max_llm_calls": retrieve_budget.max_llm_calls, "max_retrieval_rounds": retrieve_budget.max_retrieval_rounds, "timeout_seconds": retrieve_budget.timeout_seconds})
     rerank_node = make_node(NodeType.RERANK, {"max_tokens": rerank_budget.max_tokens, "max_llm_calls": rerank_budget.max_llm_calls, "max_retrieval_rounds": 0, "timeout_seconds": rerank_budget.timeout_seconds})
@@ -167,7 +167,7 @@ def build_hybrid_decomposed_path(profile: TaskProfile) -> DAG:
     synth_budget = Budget(max_tokens=max(512, int(budget.max_tokens * 0.30)), max_llm_calls=1, max_retrieval_rounds=0, timeout_seconds=min(budget.timeout_seconds * 0.3, 30.0))
     critique_budget = Budget(max_tokens=max(256, int(budget.max_tokens * 0.08)), max_llm_calls=1, max_retrieval_rounds=0, timeout_seconds=12.0)
 
-    profile_node = make_node(NodeType.PROFILE, {"max_tokens": 256, "max_llm_calls": 1, "max_retrieval_rounds": 0, "timeout_seconds": 5.0})
+    profile_node = make_node(NodeType.PROFILE, {"max_tokens": 256, "max_llm_calls": 1, "max_retrieval_rounds": 0, "timeout_seconds": 30.0})
     decompose_node = make_node(NodeType.DECOMPOSE, {"max_tokens": decompose_budget.max_tokens, "max_llm_calls": decompose_budget.max_llm_calls, "max_retrieval_rounds": 0, "timeout_seconds": decompose_budget.timeout_seconds})
     # RAG branch
     qr_node = make_node(NodeType.QUERY_REWRITE, {"max_tokens": qr_budget.max_tokens, "max_llm_calls": qr_budget.max_llm_calls, "max_retrieval_rounds": 0, "timeout_seconds": qr_budget.timeout_seconds})

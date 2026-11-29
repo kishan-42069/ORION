@@ -16,7 +16,7 @@ export interface TaskRunResult {
 }
 
 const POLL_MS  = 1500
-const MAX_POLLS = 80   // ~120 s max
+const MAX_POLLS = 200  // ~300 s max
 
 export function useTask() {
   const [state, setState] = useState<TaskState>({ phase: 'idle' })
@@ -48,7 +48,7 @@ export function useTask() {
 
           if (attempts > MAX_POLLS) {
             clearPolling()
-            const msg = 'Task timed out after 120 seconds.'
+            const msg = 'Task timed out after 300 seconds.'
             setState({ phase: 'error', error: msg })
             reject(new Error(msg))
             return

@@ -52,6 +52,13 @@ class LLMGateway:
     def __init__(self, config: LLMConfig | None = None) -> None:
         self._config = config or LLMConfig()
 
+    def _resolve_config(self, config: LLMConfig | None) -> LLMConfig:
+        """Merge explicitly set fields from an override config onto the gateway default."""
+        if config is None:
+            return self._config
+        overrides = config.model_dump(include=config.model_fields_set)
+        return self._config.model_copy(update=overrides)
+
     async def complete(
         self,
         messages: list[dict[str, str]],
@@ -59,7 +66,7 @@ class LLMGateway:
         config: LLMConfig | None = None,
     ) -> LLMResponse:
         """Send a chat completion request and return a structured response."""
-        cfg = config or self._config
+        cfg = self._resolve_config(config)
         kwargs: dict[str, Any] = {
             "model": cfg.model,
             "messages": messages,
@@ -94,7 +101,7 @@ class LLMGateway:
         model (including local Ollama models without native JSON mode) produces
         parseable structured output.
         """
-        cfg = config or self._config
+        cfg = self._resolve_config(config)
 
         schema_instruction = (
             "You MUST respond with ONLY a valid JSON object that strictly conforms "

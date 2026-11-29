@@ -135,7 +135,10 @@ async def submit_task(
     gateway = get_gateway()
     task_id = str(uuid.uuid4())
 
-    budget_override = request.budget or BudgetOverride()
+    budget_override = request.budget or BudgetOverride(
+        max_tokens=settings.max_tokens,
+        timeout_seconds=settings.timeout_seconds,
+    )
     budget = Budget(
         max_tokens=budget_override.max_tokens,
         max_llm_calls=budget_override.max_llm_calls,
@@ -187,27 +190,44 @@ async def _run_task(task_id: str, gateway: Any, settings: AppSettings) -> None:
     profile = TaskProfile(**entry["profile"])
     context = ExecutionContext(task_id=task_id, profile=profile)
 
+    from adaptive_compiler.rag.controller import RetrievalResult
+    from adaptive_compiler.rag.query_planner import QueryPlanner
+
+    class _NoOpRAGController:
+        async def retrieve(self, plan: Any, tokens_used: int = 0) -> RetrievalResult:
+            return RetrievalResult(chunks=[], stop_reason="no_vector_store_configured")
+
+    class _NoOpReranker:
+        async def rerank_and_deduplicate(self, query: str, chunks: list[Any]) -> list[Any]:
+            return chunks
+
     services = ExecutorServices(
         gateway=gateway,
         profiler=TaskProfiler(llm_gateway=gateway),
-        query_planner=None,
-        rag_controller=None,
-        reranker=None,
+        query_planner=QueryPlanner(llm_gateway=gateway),
+        rag_controller=_NoOpRAGController(),
+        reranker=_NoOpReranker(),
         embedder=None,
     )
 
-    async with async_trace_phase("orion.task.execute", task_id=task_id):
-        engine = AsyncExecutionEngine(
-            dag=dag,
-            context=context,
-            services=services,
-            global_timeout_seconds=budget.timeout_seconds,
-        )
-        trace = await engine.run()
+    try:
+        async with async_trace_phase("orion.task.execute", task_id=task_id):
+            engine = AsyncExecutionEngine(
+                dag=dag,
+                context=context,
+                services=services,
+                global_timeout_seconds=budget.timeout_seconds,
+            )
+            trace = await engine.run()
 
-    entry["status"] = "completed" if trace.success else "failed"
-    entry["trace"] = trace
-    entry["result"] = context.all_outputs()
+        entry["status"] = "completed" if trace.success else "failed"
+        entry["trace"] = trace
+        entry["result"] = context.all_outputs()
+    except Exception as exc:
+        import logging
+        logging.getLogger(__name__).exception("Task %s failed with unhandled error", task_id)
+        entry["status"] = "failed"
+        entry["result"] = {"error": {"final_answer": f"Execution error: {exc}"}}
 
 
 @router.get("/tasks/{task_id}", response_model=TaskResultResponse)
