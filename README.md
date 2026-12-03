@@ -110,7 +110,7 @@ ORION is organized into modular layers:
 Point `ORION_MODEL_NAME` to your local Ollama model (or any LiteLLM model identifier) and start FastAPI:
 
 ```bash
-ORION_MODEL_NAME=ollama/llama3.1:8b ORION_TIMEOUT_SECONDS=180 PYTHONPATH=src .venv/bin/uvicorn adaptive_compiler.api.server:create_app --factory --host 0.0.0.0 --port 8000
+ORION_MODEL_NAME="your-model-name" ORION_TIMEOUT_SECONDS=180 PYTHONPATH=src .venv/bin/uvicorn adaptive_compiler.api.server:create_app --factory --host 0.0.0.0 --port 8000
 ```
 
 ### 2. Start the Frontend Workspace
