@@ -190,3 +190,48 @@ class TestTaskProfilerService:
         assert profile.task_type == TaskType.KNOWLEDGE_RETRIEVAL
         assert profile.retrieval_need == RetrievalNeed.MANDATORY
         assert "contract_v1.pdf" in profile.metadata.get("attached_documents", [])
+
+
+    @pytest.mark.asyncio
+    async def test_trivial_arithmetic_emits_direct_low_complexity_profile(self) -> None:
+        mock_llm = MagicMock(spec=LLMGateway)
+        mock_llm.complete_structured = AsyncMock()
+        profiler = TaskProfiler(llm_gateway=mock_llm)
+
+        profile = await profiler.profile("2+2")
+        assert profile.metadata.get("route") == "DIRECT"
+        assert profile.metadata.get("complexity") == "LOW"
+        assert profile.metadata.get("retrieval_strategy") == "NO_RETRIEVAL"
+        assert profile.retrieval_need == RetrievalNeed.NONE
+        mock_llm.complete_structured.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_simple_fact_emits_direct_route(self) -> None:
+        mock_llm = MagicMock(spec=LLMGateway)
+        mock_llm.complete_structured = AsyncMock()
+        profiler = TaskProfiler(llm_gateway=mock_llm)
+
+        profile = await profiler.profile("What is the capital of France?")
+        assert profile.metadata.get("route") == "DIRECT"
+        assert profile.metadata.get("complexity") == "LOW"
+        assert profile.retrieval_need == RetrievalNeed.NONE
+        mock_llm.complete_structured.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_fastpath_toggle_disables_heuristic_gate(self) -> None:
+        mock_output = ClassifierOutput(
+            task_type=TaskType.DIRECT_QA,
+            complexity_score=0.1,
+            uncertainty_score=0.05,
+            knowledge_freshness_needed=False,
+            retrieval_need=RetrievalNeed.NONE,
+            rationale="Simple arithmetic.",
+        )
+        mock_llm = MagicMock(spec=LLMGateway)
+        mock_llm.build_messages = LLMGateway.build_messages.__get__(mock_llm)
+        mock_llm.complete_structured = AsyncMock(return_value=mock_output)
+
+        profiler = TaskProfiler(llm_gateway=mock_llm, enable_heuristic_fastpath=False)
+        profile = await profiler.profile("2+2")
+        assert profile.metadata.get("profiling_path") == "model_assisted"
+        mock_llm.complete_structured.assert_awaited_once()

@@ -4,6 +4,8 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from adaptive_compiler.adapters.llm import LLMConfig, compute_node_num_ctx
+from adaptive_compiler.domain.enums import NodeType
 from adaptive_compiler.domain.rag_models import EvidenceChunk
 from adaptive_compiler.synthesizer.injection_filter import filter_chunks
 
@@ -121,8 +123,16 @@ async def synthesize(
             f"Question: {query}\n\nAnswer:"
         )
 
+    evidence_chars = sum(len(c.content) for c in safe_chunks)
     response = await llm.complete(
         messages=[{"role": "user", "content": prompt}],
+        config=LLMConfig(
+            num_ctx=compute_node_num_ctx(
+                NodeType.SYNTHESIZE,
+                has_evidence=bool(safe_chunks),
+                evidence_chars=evidence_chars,
+            )
+        ),
     )
     answer_text = response.content
     tokens = response.total_tokens

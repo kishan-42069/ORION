@@ -8,8 +8,8 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
-from adaptive_compiler.adapters.llm import LLMConfig, LLMGateway
-from adaptive_compiler.domain.enums import SufficiencyState
+from adaptive_compiler.adapters.llm import LLMConfig, LLMGateway, compute_node_num_ctx
+from adaptive_compiler.domain.enums import NodeType, SufficiencyState
 from adaptive_compiler.domain.rag_models import (
     Contradiction,
     EvidenceAssessment,
@@ -155,7 +155,7 @@ class SufficiencyEvaluator:
     ) -> None:
         self._gateway = gateway
         self._epsilon = epsilon
-        self._cfg = LLMConfig(temperature=0.0)
+        self._cfg = LLMConfig(temperature=0.0, num_ctx=compute_node_num_ctx(NodeType.VERIFY))
 
     async def evaluate(
         self,

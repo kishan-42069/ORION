@@ -82,7 +82,7 @@ async def _cmd_run(args: argparse.Namespace) -> int:
     gateway = _make_gateway(args.model, args.api_base, args.max_tokens, args.timeout)
 
     profiler = TaskProfiler(llm_gateway=gateway)
-    profile = profiler.profile(raw_task=args.query)
+    profile = await profiler.profile(raw_task=args.query)
 
     compiler = ReasoningCompiler()
     dag = compiler.compile(profile)
@@ -109,7 +109,7 @@ async def _cmd_run(args: argparse.Namespace) -> int:
 
     outputs = context.all_outputs()
     final_answer = ""
-    citations: list[dict] = []
+    citations: list[dict[str, object]] = []
     uncertainty_level = "none"
 
     for payload in outputs.values():
@@ -118,6 +118,11 @@ async def _cmd_run(args: argparse.Namespace) -> int:
             citations = payload.get("citations", [])
             uncertainty_level = payload.get("uncertainty_level", "none")
             break
+    if not final_answer:
+        for payload in outputs.values():
+            if isinstance(payload, dict) and "answer" in payload:
+                final_answer = str(payload.get("answer", ""))
+                break
 
     print("\n--- ORION Answer ---")
     print(final_answer or "(no answer produced)")

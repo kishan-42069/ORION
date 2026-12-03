@@ -25,6 +25,28 @@ _DEFAULT_MODEL = os.getenv("ADAPTIVE_COMPILER_DEFAULT_MODEL", "ollama/llama3.1:8
 _DEFAULT_MAX_TOKENS = int(os.getenv("ADAPTIVE_COMPILER_MAX_TOKENS", "4096"))
 
 
+def compute_node_num_ctx(
+    node_type: Any,
+    *,
+    has_evidence: bool = False,
+    evidence_chars: int = 0,
+) -> int:
+    """Compute an appropriate Ollama context window size for a DAG node."""
+    nt = node_type.value if hasattr(node_type, "value") else str(node_type)
+    if nt in {"profile", "query_rewrite", "verify", "critique", "decompose", "compare"}:
+        return 2048
+    if nt in {"solve", "synthesize"}:
+        if not has_evidence or evidence_chars <= 0:
+            return 4096
+        estimated_tokens = (evidence_chars // 3) + 2048
+        if estimated_tokens <= 4096:
+            return 4096
+        if estimated_tokens <= 8192:
+            return 8192
+        return 16384
+    return 4096
+
+
 class LLMConfig(BaseModel):
     """Runtime configuration for a single LLM call."""
 
@@ -34,6 +56,8 @@ class LLMConfig(BaseModel):
     # Optional: base URL for local providers (e.g. Ollama at http://localhost:11434)
     api_base: str | None = None
     timeout: float = 60.0
+    num_ctx: int | None = None
+    keep_alive: str | None = "10m"
 
 
 class LLMResponse(BaseModel):
@@ -76,6 +100,11 @@ class LLMGateway:
         }
         if cfg.api_base:
             kwargs["api_base"] = cfg.api_base
+        if cfg.model.startswith(("ollama/", "ollama_chat/")):
+            if cfg.num_ctx is not None:
+                kwargs["num_ctx"] = cfg.num_ctx
+            if cfg.keep_alive is not None:
+                kwargs["keep_alive"] = cfg.keep_alive
 
         response = await litellm.acompletion(**kwargs)
         choice = response.choices[0]

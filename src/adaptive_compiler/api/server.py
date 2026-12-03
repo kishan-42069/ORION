@@ -8,8 +8,8 @@ and torn down on shutdown via the lifespan context manager.
 from __future__ import annotations
 
 import logging
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from typing import AsyncGenerator
 
 from fastapi import FastAPI
 from pydantic import Field
@@ -30,6 +30,9 @@ class AppSettings(BaseSettings):
     max_tokens: int = Field(default=2048)
     timeout_seconds: float = Field(default=60.0)
     service_name: str = Field(default="orion")
+    enable_heuristic_fastpath: bool = Field(default=True)
+    enable_deterministic_math: bool = Field(default=True)
+    async_durable: bool = Field(default=False)
 
 
 # Module-level shared gateway — set during lifespan startup.

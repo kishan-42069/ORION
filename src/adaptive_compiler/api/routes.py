@@ -8,14 +8,14 @@ background tasks or performed inline per endpoint contract.
 from __future__ import annotations
 
 import uuid
-from typing import Any
+from typing import Any, cast
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from adaptive_compiler.api.server import AppSettings, get_gateway, get_settings
 from adaptive_compiler.compiler.compiler import ReasoningCompiler
-from adaptive_compiler.domain.models import Budget
+from adaptive_compiler.domain.models import Budget, TaskProfile
 from adaptive_compiler.evaluation.baselines import BaselineType
 from adaptive_compiler.evaluation.benchmark import format_markdown_report, run_benchmark
 from adaptive_compiler.profiler.service import TaskProfiler
@@ -44,8 +44,11 @@ class BudgetOverride(BaseModel):
 
 class TaskRequest(BaseModel):
     query: str = Field(..., min_length=1)
+    sources: list[str] | None = None
     constraints: dict[str, Any] | None = None
     budget: BudgetOverride | None = None
+    enable_heuristic_fastpath: bool | None = None
+    async_durable: bool | None = None
 
 
 class TaskResponse(BaseModel):
@@ -146,10 +149,16 @@ async def submit_task(
         timeout_seconds=budget_override.timeout_seconds,
     )
 
-    profiler = TaskProfiler(llm_gateway=gateway)
+    fastpath = (
+        settings.enable_heuristic_fastpath
+        if request.enable_heuristic_fastpath is None
+        else request.enable_heuristic_fastpath
+    )
+    profiler = TaskProfiler(llm_gateway=gateway, enable_heuristic_fastpath=fastpath)
     try:
         profile = await profiler.profile(
             raw_task=request.query,
+            attached_documents=request.sources,
             user_constraints=request.constraints,
         )
     except Exception:
@@ -179,6 +188,25 @@ async def submit_task(
         "result": None,
         "trace": None,
     }
+
+    use_async_durable = (
+        settings.async_durable
+        if request.async_durable is None
+        else request.async_durable
+    )
+    is_direct_single = (
+        node_count == 1
+        and (profile.metadata.get("route") == "DIRECT" or not use_async_durable)
+    )
+    if is_direct_single and not use_async_durable:
+        await _run_task(task_id, gateway, settings)
+        final_status = str(_task_store[task_id]["status"])
+        return TaskResponse(
+            task_id=task_id,
+            status=final_status,
+            profile=profile.model_dump(),
+            dag_node_count=node_count,
+        )
 
     background_tasks.add_task(_run_task, task_id, gateway, settings)
 
@@ -228,11 +256,18 @@ async def _run_task(task_id: str, gateway: Any, settings: AppSettings) -> None:
 
     services = ExecutorServices(
         gateway=gateway,
-        profiler=_SafeProfiler(TaskProfiler(llm_gateway=gateway), profile),
+        profiler=cast(Any, _SafeProfiler(
+            TaskProfiler(
+                llm_gateway=gateway,
+                enable_heuristic_fastpath=settings.enable_heuristic_fastpath,
+            ),
+            profile,
+        )),
         query_planner=QueryPlanner(gateway=gateway),
-        rag_controller=_NoOpRAGController(),
-        reranker=_NoOpReranker(),
+        rag_controller=cast(Any, _NoOpRAGController()),
+        reranker=cast(Any, _NoOpReranker()),
         embedder=None,
+        extra={"enable_deterministic_math": settings.enable_deterministic_math},
     )
 
     try:
@@ -280,6 +315,11 @@ async def get_task_result(task_id: str) -> TaskResultResponse:
             uncertainty_reasons = payload.get("uncertainty_reasons", [])
             injection_warnings = []
             break
+    if not final_answer:
+        for payload in result.values():
+            if isinstance(payload, dict) and "answer" in payload:
+                final_answer = str(payload.get("answer", ""))
+                break
 
     return TaskResultResponse(
         task_id=task_id,

@@ -10,7 +10,9 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from adaptive_compiler.adapters.llm import LLMGateway
+from adaptive_compiler.domain.enums import NodeType
+
+from adaptive_compiler.adapters.llm import LLMConfig, LLMGateway, compute_node_num_ctx
 
 # Thresholds for enabling Tier 3.
 _COMPLEXITY_THRESHOLD = 0.7
@@ -61,5 +63,6 @@ async def run_critique(
     result = await llm.complete_structured(
         schema=CritiqueResult,
         messages=[{"role": "user", "content": prompt}],
+        config=LLMConfig(num_ctx=compute_node_num_ctx(NodeType.CRITIQUE)),
     )
     return result

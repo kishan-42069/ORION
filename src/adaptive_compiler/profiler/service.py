@@ -95,23 +95,39 @@ def allocate_budget(
 class TaskProfiler:
     """Unified dual-path task profiler service."""
 
-    def __init__(self, llm_gateway: LLMGateway | None = None) -> None:
+    def __init__(
+        self,
+        llm_gateway: LLMGateway | None = None,
+        *,
+        enable_heuristic_fastpath: bool = True,
+    ) -> None:
         self._classifier = TaskClassifier(llm_gateway)
+        self._enable_heuristic_fastpath = enable_heuristic_fastpath
 
     async def profile(
         self,
         raw_task: str,
         attached_documents: list[str] | None = None,
         user_constraints: dict[str, Any] | None = None,
+        enable_heuristic_fastpath: bool | None = None,
     ) -> TaskProfile:
         """Profile a task using fast heuristics with classifier fallback."""
         metadata: dict[str, Any] = {}
-
-        # 1. Fast heuristic check
-        heuristic_res = apply_heuristics(
-            raw_task=raw_task,
-            attached_documents=attached_documents,
+        use_fastpath = (
+            self._enable_heuristic_fastpath
+            if enable_heuristic_fastpath is None
+            else enable_heuristic_fastpath
         )
+
+        # 1. Fast heuristic check (< 5ms) when fastpath is enabled
+        if use_fastpath:
+            heuristic_res = apply_heuristics(
+                raw_task=raw_task,
+                attached_documents=attached_documents,
+            )
+        else:
+            from adaptive_compiler.profiler.heuristic import HeuristicResult
+            heuristic_res = HeuristicResult(matched=False)
 
         if heuristic_res.matched and heuristic_res.task_type is not None:
             task_type = heuristic_res.task_type
@@ -121,6 +137,8 @@ class TaskProfiler:
             retrieval_need = heuristic_res.retrieval_need
             metadata["profiling_path"] = "heuristic"
             metadata["heuristic_reasons"] = heuristic_res.reasons
+            if heuristic_res.route is not None:
+                metadata["route"] = heuristic_res.route
         else:
             # 2. Model-assisted fallback
             cls_out = await self._classifier.classify(
@@ -143,6 +161,14 @@ class TaskProfiler:
             retrieval_need=retrieval_need,
             user_constraints=user_constraints,
         )
+
+        metadata["complexity"] = (
+            "LOW" if complexity_score < 0.3 else ("MEDIUM" if complexity_score < 0.7 else "HIGH")
+        )
+        if retrieval_need == RetrievalNeed.NONE:
+            metadata["retrieval_strategy"] = "NO_RETRIEVAL"
+        if "route" not in metadata and task_type == TaskType.DIRECT_QA and retrieval_need == RetrievalNeed.NONE and complexity_score < 0.3:
+            metadata["route"] = "DIRECT"
 
         if attached_documents:
             metadata["attached_documents"] = attached_documents

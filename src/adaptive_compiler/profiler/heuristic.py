@@ -6,7 +6,6 @@ Performs deterministic regex and structural matching in < 1ms without LLM calls.
 from __future__ import annotations
 
 import re
-from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -22,17 +21,22 @@ class HeuristicResult(BaseModel):
     uncertainty_score: float = 0.05
     knowledge_freshness_needed: bool = False
     retrieval_need: RetrievalNeed = RetrievalNeed.NONE
+    route: str | None = None
     reasons: list[str] = Field(default_factory=list)
 
 
-# Pattern collections
 _GREETING_PATTERN = re.compile(
     r"^\s*(hi|hello|hey|good\s+(morning|afternoon|evening)|greetings|who\s+are\s+you)\b",
     re.IGNORECASE,
 )
 
 _ARITHMETIC_PATTERN = re.compile(
-    r"^(\s*(what\s+is\s+|calculate\s+|evaluate\s+)?[-+]?\d+(\.\d+)?\s*[\+\-\*/\^%]\s*[-+]?\d+(\.\d+)?(\s*[\+\-\*/\^%]\s*[-+]?\d+(\.\d+)?)*\s*\??\s*)$",
+    r"^(\s*(what\s+is\s+|calculate\s+|evaluate\s+)?[-+\d\(\)\s\.]+([\+\-\*/\%]|\*\*)[-+\d\(\)\s\.\+\-\*/\%]+\s*\??\s*)$",
+    re.IGNORECASE,
+)
+
+_SIMPLE_FACT_PATTERN = re.compile(
+    r"^\s*(what\s+is\s+(the\s+)?(capital|meaning|definition|formula|currency|population)\s+of\b|define\s+[a-z0-9_\-\s]+\??\s*$|who\s+(wrote|invented|discovered|founded)\s+)",
     re.IGNORECASE,
 )
 
@@ -67,13 +71,15 @@ def apply_heuristics(
 ) -> HeuristicResult:
     """Analyze raw task with deterministic rules and return classification if high confidence."""
     text = raw_task.strip()
+    token_count = len(text.split())
     reasons: list[str] = []
 
     has_attachments = bool(attached_documents and len(attached_documents) > 0)
     freshness_needed = bool(_FRESHNESS_PATTERN.search(text))
+    is_multihop = bool(_MULTIHOP_PATTERN.search(text))
 
-    # 1. Greetings / Trivial Conversational
-    if _GREETING_PATTERN.match(text) and len(text.split()) <= 6:
+    # 1. Greetings / Trivial Conversational (no attachments, short)
+    if not has_attachments and _GREETING_PATTERN.match(text) and token_count <= 6:
         reasons.append("Matched greeting/conversational pattern")
         return HeuristicResult(
             matched=True,
@@ -82,23 +88,57 @@ def apply_heuristics(
             uncertainty_score=0.01,
             knowledge_freshness_needed=False,
             retrieval_need=RetrievalNeed.NONE,
+            route="DIRECT",
             reasons=reasons,
         )
 
-    # 2. Pure Arithmetic or Symbolic Math
-    if _ARITHMETIC_PATTERN.match(text) or _MATH_KEYWORDS.search(text):
-        reasons.append("Matched arithmetic or math keyword pattern")
+    # 2. Pure Arithmetic (short, no attachments) vs Symbolic Math
+    if not has_attachments and token_count < 15 and not is_multihop and _ARITHMETIC_PATTERN.match(text):
+        reasons.append("Matched trivial arithmetic pattern")
         return HeuristicResult(
             matched=True,
             task_type=TaskType.CODE_MATH,
-            complexity_score=0.2 if _ARITHMETIC_PATTERN.match(text) else 0.4,
+            complexity_score=0.1,
+            uncertainty_score=0.02,
+            knowledge_freshness_needed=False,
+            retrieval_need=RetrievalNeed.NONE,
+            route="DIRECT",
+            reasons=reasons,
+        )
+
+    if _MATH_KEYWORDS.search(text):
+        reasons.append("Matched symbolic math keyword pattern")
+        return HeuristicResult(
+            matched=True,
+            task_type=TaskType.CODE_MATH,
+            complexity_score=0.4,
             uncertainty_score=0.05,
             knowledge_freshness_needed=False,
             retrieval_need=RetrievalNeed.NONE,
             reasons=reasons,
         )
 
-    # 3. Explicit Code snippets or programming requests
+    # 3. Straightforward short single-fact / definition queries (no docs, no freshness, no multihop)
+    if (
+        not has_attachments
+        and not freshness_needed
+        and not is_multihop
+        and token_count < 15
+        and _SIMPLE_FACT_PATTERN.match(text)
+    ):
+        reasons.append("Matched trivial single-fact or definition pattern")
+        return HeuristicResult(
+            matched=True,
+            task_type=TaskType.DIRECT_QA,
+            complexity_score=0.15,
+            uncertainty_score=0.1,
+            knowledge_freshness_needed=False,
+            retrieval_need=RetrievalNeed.NONE,
+            route="DIRECT",
+            reasons=reasons,
+        )
+
+    # 4. Explicit Code snippets or programming requests
     if _CODE_SYNTAX_PATTERN.search(text) or _CODE_KEYWORDS.search(text):
         reasons.append("Matched code syntax or programming request pattern")
         return HeuristicResult(
@@ -111,7 +151,7 @@ def apply_heuristics(
             reasons=reasons,
         )
 
-    # 4. Explicit Document Attachments with queries
+    # 5. Explicit Document Attachments with queries
     if has_attachments:
         reasons.append("Task includes explicit document attachments")
         return HeuristicResult(
@@ -124,8 +164,8 @@ def apply_heuristics(
             reasons=reasons,
         )
 
-    # 5. Multi-Hop Comparison
-    if _MULTIHOP_PATTERN.search(text):
+    # 6. Multi-Hop Comparison
+    if is_multihop:
         reasons.append("Matched multi-hop comparison pattern")
         return HeuristicResult(
             matched=True,
@@ -137,7 +177,6 @@ def apply_heuristics(
             reasons=reasons,
         )
 
-    # If inconclusive, indicate no match
     return HeuristicResult(
         matched=False,
         knowledge_freshness_needed=freshness_needed,

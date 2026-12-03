@@ -253,6 +253,7 @@ def _mermaid_id(node_id: str) -> str:
 def make_node(
     node_type: NodeType,
     budget_kwargs: dict[str, object] | None = None,
+    input_payload: dict[str, object] | None = None,
 ) -> ExecutionNode:
     """Convenience factory for creating ExecutionNodes with default budgets."""
     defaults: dict[str, object] = {
@@ -263,4 +264,8 @@ def make_node(
     }
     if budget_kwargs:
         defaults.update(budget_kwargs)
-    return ExecutionNode(node_type=node_type, budget=Budget(**defaults))  # type: ignore[arg-type]
+    return ExecutionNode(
+        node_type=node_type,
+        budget=Budget(**defaults),  # type: ignore[arg-type]
+        input_payload=dict(input_payload) if input_payload else {},
+    )

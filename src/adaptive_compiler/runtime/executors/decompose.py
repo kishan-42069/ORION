@@ -8,7 +8,8 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
-from adaptive_compiler.adapters.llm import LLMConfig
+from adaptive_compiler.adapters.llm import LLMConfig, compute_node_num_ctx
+from adaptive_compiler.domain.enums import NodeType
 from adaptive_compiler.domain.models import ExecutionNode
 from adaptive_compiler.runtime.context import ExecutionContext
 from adaptive_compiler.runtime.executors.base import ExecutorServices, NodeResult
@@ -32,7 +33,7 @@ async def execute_decompose(
 ) -> NodeResult:
     """LLM-driven task decomposition into parallel sub-tasks."""
     raw_task = node.input_payload.get("task", context.profile.raw_task)
-    cfg = LLMConfig(temperature=0.3, max_tokens=512)
+    cfg = LLMConfig(temperature=0.3, max_tokens=512, num_ctx=compute_node_num_ctx(NodeType.DECOMPOSE))
 
     result: _DecomposeOutput = await services.gateway.complete_structured(
         messages=[

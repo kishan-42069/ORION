@@ -79,23 +79,23 @@ class TestDirectPath:
         profile = _make_profile(TaskType.DIRECT_QA)
         dag = build_direct_path(profile)
         types = _node_types(dag)
-        assert NodeType.PROFILE in types
-        assert NodeType.SOLVE in types
-        assert NodeType.SYNTHESIZE in types
+        assert types == {NodeType.SOLVE}
+        assert NodeType.CRITIQUE not in types
+        assert NodeType.VERIFY not in types
+        assert NodeType.SYNTHESIZE not in types
 
     def test_node_count(self) -> None:
         profile = _make_profile(TaskType.DIRECT_QA)
         dag = build_direct_path(profile)
-        assert len(dag.all_nodes()) == 3
+        assert len(dag.all_nodes()) == 1
+        assert dag.all_nodes()[0].input_payload.get("direct") is True
 
     def test_linear_execution_batches(self) -> None:
         profile = _make_profile(TaskType.DIRECT_QA)
         dag = build_direct_path(profile)
         batches = dag.get_independent_batches()
-        # Must be fully sequential: 3 nodes, 3 batches
-        assert len(batches) == 3
-        for batch in batches:
-            assert len(batch) == 1
+        assert len(batches) == 1
+        assert len(batches[0]) == 1
 
     def test_no_retrieval_budget(self) -> None:
         profile = _make_profile(TaskType.DIRECT_QA)
@@ -286,3 +286,9 @@ class TestReasoningCompilerRouting:
         for profile in profiles:
             dag = compiler.compile(profile)
             _assert_valid_dag(dag)
+
+    def test_direct_route_metadata_overrides_to_single_solve(self) -> None:
+        profile = _make_profile(TaskType.CODE_MATH, complexity=0.1, retrieval_need=RetrievalNeed.NONE)
+        profile = profile.model_copy(update={"metadata": {"route": "DIRECT"}})
+        dag = _route(profile)
+        assert _node_types(dag) == {NodeType.SOLVE}

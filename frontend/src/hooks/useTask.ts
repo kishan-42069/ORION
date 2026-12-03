@@ -37,7 +37,14 @@ export function useTask() {
     clearPolling()
 
     try {
-      const { task_id } = await api.submitTask({ query })
+      const { task_id, status } = await api.submitTask({ query })
+      if (status === 'completed' || status === 'failed') {
+        const result = await api.getTaskResult(task_id)
+        let trace: TaskTrace | null = null
+        try { trace = await api.getTaskTrace(task_id) } catch { /* trace optional */ }
+        setState({ phase: 'done', taskId: task_id })
+        return { result, trace }
+      }
       setState({ phase: 'polling', taskId: task_id })
 
       return new Promise<TaskRunResult | null>((resolve, reject) => {

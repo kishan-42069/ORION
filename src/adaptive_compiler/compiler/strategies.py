@@ -6,7 +6,7 @@ correct node types, dependencies, and per-node budgets.
 
 from __future__ import annotations
 
-from adaptive_compiler.domain.enums import NodeType, RetrievalNeed, TaskType
+from adaptive_compiler.domain.enums import NodeType
 from adaptive_compiler.domain.models import Budget, TaskProfile
 from adaptive_compiler.runtime.graph import DAG, make_node
 
@@ -26,21 +26,23 @@ def build_direct_path(profile: TaskProfile) -> DAG:
     """Strategy 1 — Direct Path.
 
     Single SOLVE node. Used for low-complexity, zero-retrieval tasks where the
-    model can answer directly from internal knowledge or arithmetic.
+    model or deterministic evaluator can answer directly with minimal latency.
 
-    Graph: PROFILE -> SOLVE -> SYNTHESIZE
+    Graph: SOLVE
     """
     dag = DAG()
 
-    profile_node = make_node(NodeType.PROFILE, {"max_tokens": 256, "max_llm_calls": 1, "max_retrieval_rounds": 0, "timeout_seconds": 30.0})
-    solve_node = make_node(NodeType.SOLVE, {"max_tokens": profile.budget_allocation.max_tokens, "max_llm_calls": profile.budget_allocation.max_llm_calls, "max_retrieval_rounds": 0, "timeout_seconds": profile.budget_allocation.timeout_seconds})
-    synthesize_node = make_node(NodeType.SYNTHESIZE, {"max_tokens": 512, "max_llm_calls": 1, "max_retrieval_rounds": 0, "timeout_seconds": 10.0})
-
-    for node in [profile_node, solve_node, synthesize_node]:
-        dag.add_node(node)
-
-    dag.add_edge(profile_node.node_id, solve_node.node_id)
-    dag.add_edge(solve_node.node_id, synthesize_node.node_id)
+    solve_node = make_node(
+        NodeType.SOLVE,
+        {
+            "max_tokens": profile.budget_allocation.max_tokens,
+            "max_llm_calls": profile.budget_allocation.max_llm_calls,
+            "max_retrieval_rounds": 0,
+            "timeout_seconds": profile.budget_allocation.timeout_seconds,
+        },
+        input_payload={"direct": True},
+    )
+    dag.add_node(solve_node)
 
     return dag
 

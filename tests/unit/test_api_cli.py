@@ -291,3 +291,58 @@ class TestTelemetry:
         with pytest.raises(RuntimeError):
             with trace_phase("test.error.phase"):
                 raise RuntimeError("propagated")
+
+
+class TestDirectInlineFastPathAPI:
+    def test_trivial_arithmetic_completes_inline_under_500ms(self) -> None:
+        import time
+        from unittest.mock import AsyncMock, MagicMock, patch
+        from fastapi.testclient import TestClient
+        from adaptive_compiler.api.server import AppSettings, create_app
+
+        app = create_app(AppSettings(model_name="ollama/rnj-1-16k:latest"))
+        with TestClient(app) as client:
+            mock_gw = MagicMock()
+            mock_gw.complete = AsyncMock()
+            mock_gw.complete_structured = AsyncMock()
+            with patch("adaptive_compiler.api.routes.get_gateway", return_value=mock_gw):
+                t0 = time.monotonic()
+                resp = client.post("/tasks", json={"query": "2+2"})
+                elapsed_ms = (time.monotonic() - t0) * 1000.0
+
+                assert resp.status_code == 202
+                data = resp.json()
+                assert data["status"] == "completed"
+                assert data["dag_node_count"] == 1
+                assert data["profile"]["metadata"]["route"] == "DIRECT"
+                assert data["profile"]["metadata"]["retrieval_strategy"] == "NO_RETRIEVAL"
+                assert elapsed_ms < 500.0
+
+                tid = data["task_id"]
+                res = client.get(f"/tasks/{tid}")
+                assert res.status_code == 200
+                assert res.json()["final_answer"] == "4"
+
+                trace = client.get(f"/tasks/{tid}/trace")
+                assert trace.status_code == 200
+                tr_data = trace.json()
+                assert tr_data["success"] is True
+                assert tr_data["total_llm_calls"] == 0
+                assert [n["node_type"] for n in tr_data["nodes"]] == ["solve"]
+
+    def test_attached_sources_route_to_adaptive_rag(self) -> None:
+        from unittest.mock import AsyncMock, MagicMock, patch
+        from fastapi.testclient import TestClient
+        from adaptive_compiler.api.server import AppSettings, create_app
+
+        app = create_app(AppSettings(model_name="ollama/rnj-1-16k:latest"))
+        with TestClient(app) as client:
+            mock_gw = MagicMock()
+            mock_gw.complete = AsyncMock()
+            mock_gw.complete_structured = AsyncMock()
+            with patch("adaptive_compiler.api.routes.get_gateway", return_value=mock_gw):
+                resp = client.post("/tasks", json={"query": "2+2", "sources": ["notes.pdf"]})
+                assert resp.status_code == 202
+                data = resp.json()
+                assert data["dag_node_count"] > 1
+                assert data["profile"]["retrieval_need"] == "mandatory"

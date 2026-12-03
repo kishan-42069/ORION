@@ -6,7 +6,8 @@ select the best or synthesise a merged answer. Used in REASONING_CHAIN topology.
 
 from __future__ import annotations
 
-from adaptive_compiler.adapters.llm import LLMConfig
+from adaptive_compiler.adapters.llm import LLMConfig, compute_node_num_ctx
+from adaptive_compiler.domain.enums import NodeType
 from adaptive_compiler.domain.models import ExecutionNode
 from adaptive_compiler.runtime.context import ExecutionContext
 from adaptive_compiler.runtime.executors.base import ExecutorServices, NodeResult
@@ -51,6 +52,7 @@ async def execute_compare(
         temperature=0.0,
         max_tokens=node.budget.max_tokens,
         timeout=node.budget.timeout_seconds,
+        num_ctx=compute_node_num_ctx(NodeType.COMPARE),
     )
 
     response = await services.gateway.complete(

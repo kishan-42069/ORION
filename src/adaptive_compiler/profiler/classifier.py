@@ -10,8 +10,8 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from adaptive_compiler.adapters.llm import LLMConfig, LLMGateway
-from adaptive_compiler.domain.enums import RetrievalNeed, TaskType
+from adaptive_compiler.adapters.llm import LLMConfig, LLMGateway, compute_node_num_ctx
+from adaptive_compiler.domain.enums import NodeType, RetrievalNeed, TaskType
 
 
 class ClassifierOutput(BaseModel):
@@ -80,7 +80,7 @@ class TaskClassifier:
             user=user_content,
         )
 
-        config = LLMConfig(temperature=0.0, max_tokens=1024)
+        config = LLMConfig(temperature=0.0, max_tokens=1024, num_ctx=compute_node_num_ctx(NodeType.PROFILE))
         return await self._llm.complete_structured(
             messages=messages,
             schema=ClassifierOutput,

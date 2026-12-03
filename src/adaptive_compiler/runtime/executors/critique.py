@@ -7,7 +7,8 @@ Tier-1 verification is insufficient (per spec §4.6 Tier 3).
 
 from __future__ import annotations
 
-from adaptive_compiler.adapters.llm import LLMConfig
+from adaptive_compiler.adapters.llm import LLMConfig, compute_node_num_ctx
+from adaptive_compiler.domain.enums import NodeType
 from adaptive_compiler.domain.models import ExecutionNode
 from adaptive_compiler.runtime.context import ExecutionContext
 from adaptive_compiler.runtime.executors.base import ExecutorServices, NodeResult
@@ -49,6 +50,7 @@ async def execute_critique(
         temperature=0.0,
         max_tokens=min(node.budget.max_tokens, 512),
         timeout=node.budget.timeout_seconds,
+        num_ctx=compute_node_num_ctx(NodeType.CRITIQUE),
     )
 
     response = await services.gateway.complete(

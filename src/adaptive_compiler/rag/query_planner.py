@@ -8,8 +8,8 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
-from adaptive_compiler.adapters.llm import LLMConfig, LLMGateway
-from adaptive_compiler.domain.enums import RetrievalRoute
+from adaptive_compiler.adapters.llm import LLMConfig, LLMGateway, compute_node_num_ctx
+from adaptive_compiler.domain.enums import NodeType, RetrievalRoute
 from adaptive_compiler.domain.rag_models import QueryPlan
 
 # ---------------------------------------------------------------------------
@@ -94,7 +94,7 @@ class QueryPlanner:
         n defaults to min_queries if not specified. Clipped to range.
         """
         n = max(self._min_queries, min(self._max_queries, n or self._min_queries))
-        cfg = LLMConfig(temperature=self._mq_temp)
+        cfg = LLMConfig(temperature=self._mq_temp, num_ctx=compute_node_num_ctx(NodeType.QUERY_REWRITE))
         system = _MULTI_QUERY_SYSTEM.format(n=n)
         result: _MultiQueryOutput = await self._gateway.complete_structured(
             messages=[
@@ -115,7 +115,7 @@ class QueryPlanner:
         context: str = "",
     ) -> str:
         """Rewrite a query to be more specific and retrieval-friendly."""
-        cfg = LLMConfig(temperature=self._struct_temp)
+        cfg = LLMConfig(temperature=self._struct_temp, num_ctx=compute_node_num_ctx(NodeType.QUERY_REWRITE))
         user_msg = f"Query: {query}"
         if context:
             user_msg += f"\nContext: {context}"
@@ -131,7 +131,7 @@ class QueryPlanner:
 
     async def decompose_multi_hop(self, query: str) -> list[str]:
         """Break a complex multi-hop query into ordered sub-questions."""
-        cfg = LLMConfig(temperature=self._struct_temp)
+        cfg = LLMConfig(temperature=self._struct_temp, num_ctx=compute_node_num_ctx(NodeType.QUERY_REWRITE))
         result: _DecomposeOutput = await self._gateway.complete_structured(
             messages=[
                 {"role": "system", "content": _DECOMPOSE_SYSTEM},

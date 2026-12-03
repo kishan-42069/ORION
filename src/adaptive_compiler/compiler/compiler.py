@@ -6,16 +6,15 @@ task type, complexity, and retrieval need.
 
 from __future__ import annotations
 
-from adaptive_compiler.domain.enums import RetrievalNeed, TaskType
-from adaptive_compiler.domain.models import TaskProfile
-from adaptive_compiler.runtime.graph import DAG
-
 from adaptive_compiler.compiler.strategies import (
     build_adaptive_rag_path,
     build_direct_path,
     build_hybrid_decomposed_path,
     build_reasoning_chain_path,
 )
+from adaptive_compiler.domain.enums import RetrievalNeed, TaskType
+from adaptive_compiler.domain.models import TaskProfile
+from adaptive_compiler.runtime.graph import DAG
 
 
 class ReasoningCompiler:
@@ -33,11 +32,10 @@ def _route(profile: TaskProfile) -> DAG:
     complexity = profile.complexity_score
 
     # Strategy 1 — Direct Path
-    # Low-complexity tasks with no retrieval needed that can be answered inline.
-    if (
-        task_type == TaskType.DIRECT_QA
-        and retrieval_need == RetrievalNeed.NONE
-        and complexity < 0.3
+    # Low-complexity or fast-path tasks with no retrieval needed answered inline.
+    if retrieval_need == RetrievalNeed.NONE and (
+        profile.metadata.get("route") == "DIRECT"
+        or (task_type == TaskType.DIRECT_QA and complexity < 0.3)
     ):
         return build_direct_path(profile)
 

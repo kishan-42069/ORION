@@ -528,3 +528,37 @@ class TestEngineFullDAG:
         assert trace.success is True
         for record in trace.node_records:
             assert record.status == NodeStatus.COMPLETED
+
+
+class TestDirectSolveFastPath:
+    @pytest.mark.asyncio
+    async def test_deterministic_arithmetic_zero_llm_calls(self) -> None:
+        from adaptive_compiler.compiler.strategies import build_direct_path
+        from adaptive_compiler.domain.enums import RetrievalNeed, TaskType
+        from adaptive_compiler.domain.models import Budget, TaskProfile
+
+        profile = TaskProfile(
+            raw_task="2+2",
+            task_type=TaskType.CODE_MATH,
+            complexity_score=0.1,
+            uncertainty_score=0.02,
+            retrieval_need=RetrievalNeed.NONE,
+            budget_allocation=Budget(
+                max_tokens=1024, max_llm_calls=1, max_retrieval_rounds=0, timeout_seconds=15.0
+            ),
+            metadata={"route": "DIRECT", "complexity": "LOW", "retrieval_strategy": "NO_RETRIEVAL"},
+        )
+        dag = build_direct_path(profile)
+        ctx = ExecutionContext(task_id=profile.task_id, profile=profile)
+        mock_gw = MagicMock()
+        mock_gw.complete = AsyncMock()
+        services = ExecutorServices(gateway=mock_gw)
+
+        eng = AsyncExecutionEngine(dag=dag, context=ctx, services=services)
+        trace = await eng.run()
+
+        assert trace.success is True
+        assert trace.total_llm_calls == 0
+        mock_gw.complete.assert_not_called()
+        outputs = list(ctx.all_outputs().values())
+        assert outputs[0]["final_answer"] == "4"
