@@ -72,16 +72,66 @@ ORION is organized into modular layers:
 - **Async Runtime Engine (`adaptive_compiler.runtime`)**: Topological scheduler, execution context, and node dispatchers supporting parallel batch execution and budget enforcement.
 - **Verification and Recovery (`adaptive_compiler.verifier`, `adaptive_compiler.recovery`)**: Multi-tier verification pipeline, failure diagnostics, and surgical DAG replanner.
 - **Final Synthesizer (`adaptive_compiler.synthesizer`)**: Anti-injection filtering, provenance tracking, citation integrity checking, and epistemic uncertainty signaling.
-- **Evaluation Suite (`adaptive_compiler.evaluation`)**: Benchmark harness supporting curated task datasets, 8 comparative research baselines, ablation feature toggles, and report generation.
+- **Evaluation Suite (`adaptive_compiler.evaluation`)**: Benchmark harness supporting curated task datasets, comparative research baselines, ablation feature toggles, and report generation.
+- **Service, CLI, and Telemetry (`adaptive_compiler.api`, `adaptive_compiler.cli`, `adaptive_compiler.telemetry`)**: FastAPI REST service, command-line interface (`run`, `benchmark`, `ingest`, `health`), and OpenTelemetry tracing.
+- **Web Workspace (`frontend/`)**: React, TypeScript, Vite, and Tailwind CSS interface providing a clean chat workspace, conversation history, document ingestion panel, and expandable execution trace inspection.
 
 ---
 
 ## Installation
 
-<!-- To be updated upon project completion -->
+### Prerequisites
+
+- Python 3.12+ and `uv`
+- Node.js 18+ and `npm` (for the web frontend)
+- Ollama (for local models) or an API key for a LiteLLM-supported provider
+- Docker and Docker Compose (optional, for PostgreSQL + pgvector)
+
+### Setup
+
+1. Install Python dependencies:
+   ```bash
+   uv sync --extra dev
+   ```
+
+2. Install frontend dependencies:
+   ```bash
+   cd frontend
+   npm install
+   cd ..
+   ```
 
 ---
 
 ## Running the Project
 
-<!-- To be updated upon project completion -->
+### 1. Start the Backend API
+
+Point `ORION_MODEL_NAME` to your local Ollama model (or any LiteLLM model identifier) and start FastAPI:
+
+```bash
+ORION_MODEL_NAME=ollama/llama3.1:8b ORION_TIMEOUT_SECONDS=180 PYTHONPATH=src .venv/bin/uvicorn adaptive_compiler.api.server:create_app --factory --host 0.0.0.0 --port 8000
+```
+
+### 2. Start the Frontend Workspace
+
+In a second terminal:
+
+```bash
+cd frontend
+npm run dev
+```
+
+Open `http://localhost:5173` in your browser. All API requests are proxied automatically to `http://localhost:8000`.
+
+### 3. Run via CLI
+
+```bash
+PYTHONPATH=src .venv/bin/python -m adaptive_compiler.cli.main run --query "Explain how binary search works." --model ollama/llama3.1:8b
+```
+
+### 4. Run Tests
+
+```bash
+.venv/bin/pytest tests/
+```

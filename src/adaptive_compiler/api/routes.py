@@ -229,7 +229,7 @@ async def _run_task(task_id: str, gateway: Any, settings: AppSettings) -> None:
     services = ExecutorServices(
         gateway=gateway,
         profiler=_SafeProfiler(TaskProfiler(llm_gateway=gateway), profile),
-        query_planner=QueryPlanner(llm_gateway=gateway),
+        query_planner=QueryPlanner(gateway=gateway),
         rag_controller=_NoOpRAGController(),
         reranker=_NoOpReranker(),
         embedder=None,
