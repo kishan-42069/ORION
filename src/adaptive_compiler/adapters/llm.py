@@ -125,13 +125,19 @@ class LLMGateway:
 
         raw = await self.complete(augmented, config=cfg)
 
-        # Strip markdown code fences if present.
+        # Strip markdown code fences or surrounding prose if present.
         content = raw.content.strip()
-        if content.startswith("```"):
-            content = content.split("```")[1]
-            if content.startswith("json"):
-                content = content[4:]
-            content = content.strip()
+        if "```" in content:
+            parts = content.split("```")
+            if len(parts) >= 3:
+                fenced = parts[1].strip()
+                if fenced.startswith("json"):
+                    fenced = fenced[4:].strip()
+                content = fenced
+        if not content.startswith("{") and "{" in content and "}" in content:
+            start = content.find("{")
+            end = content.rfind("}") + 1
+            content = content[start:end]
 
         return schema.model_validate_json(content)
 

@@ -147,10 +147,24 @@ async def submit_task(
     )
 
     profiler = TaskProfiler(llm_gateway=gateway)
-    profile = await profiler.profile(
-        raw_task=request.query,
-        user_constraints=request.constraints,
-    )
+    try:
+        profile = await profiler.profile(
+            raw_task=request.query,
+            user_constraints=request.constraints,
+        )
+    except Exception:
+        from adaptive_compiler.domain.enums import RetrievalNeed, TaskType
+        from adaptive_compiler.domain.models import TaskProfile
+        profile = TaskProfile(
+            raw_task=request.query,
+            task_type=TaskType.REASONING,
+            complexity_score=0.5,
+            uncertainty_score=0.3,
+            knowledge_freshness_needed=False,
+            retrieval_need=RetrievalNeed.NONE,
+            budget_allocation=budget,
+            metadata={"profiling_path": "fallback"},
+        )
 
     compiler = ReasoningCompiler()
     dag = compiler.compile(profile)
@@ -201,9 +215,20 @@ async def _run_task(task_id: str, gateway: Any, settings: AppSettings) -> None:
         async def rerank_and_deduplicate(self, query: str, chunks: list[Any]) -> list[Any]:
             return chunks
 
+    class _SafeProfiler:
+        def __init__(self, inner: TaskProfiler, fallback_profile: TaskProfile) -> None:
+            self._inner = inner
+            self._fallback = fallback_profile
+
+        async def profile(self, raw_task: str, **kwargs: Any) -> TaskProfile:
+            try:
+                return await self._inner.profile(raw_task=raw_task, **kwargs)
+            except Exception:
+                return self._fallback
+
     services = ExecutorServices(
         gateway=gateway,
-        profiler=TaskProfiler(llm_gateway=gateway),
+        profiler=_SafeProfiler(TaskProfiler(llm_gateway=gateway), profile),
         query_planner=QueryPlanner(llm_gateway=gateway),
         rag_controller=_NoOpRAGController(),
         reranker=_NoOpReranker(),
