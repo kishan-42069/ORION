@@ -154,32 +154,27 @@ class TestBuildMessages:
 
 
 class TestOllamaContextAllocation:
-    def test_compute_node_num_ctx_buckets(self) -> None:
-        from adaptive_compiler.adapters.llm import compute_node_num_ctx
-        from adaptive_compiler.domain.enums import NodeType
+    def test_compute_session_num_ctx_fixed(self) -> None:
+        from adaptive_compiler.adapters.llm import compute_session_num_ctx
 
-        assert compute_node_num_ctx(NodeType.PROFILE) == 2048
-        assert compute_node_num_ctx(NodeType.QUERY_REWRITE) == 2048
-        assert compute_node_num_ctx(NodeType.VERIFY) == 2048
-        assert compute_node_num_ctx(NodeType.SOLVE, has_evidence=False) == 4096
-        assert compute_node_num_ctx(NodeType.SOLVE, has_evidence=True, evidence_chars=15000) == 8192
-        assert compute_node_num_ctx(NodeType.SYNTHESIZE, has_evidence=True, evidence_chars=60000) == 16384
+        assert compute_session_num_ctx(has_documents=False) == 4096
+        assert compute_session_num_ctx(has_documents=True) == 16384
 
     @pytest.mark.asyncio
     async def test_ollama_passes_num_ctx_and_keep_alive(self) -> None:
-        cfg = LLMConfig(model="ollama/rnj-1-16k:latest", num_ctx=2048, keep_alive="10m")
+        cfg = LLMConfig(model="ollama/rnj-1-16k:latest")
         gw = LLMGateway(cfg)
         mock_resp = _make_mock_response("ok")
 
         with patch("adaptive_compiler.adapters.llm.litellm.acompletion", new=AsyncMock(return_value=mock_resp)) as mock_call:
             await gw.complete([{"role": "user", "content": "hi"}])
             call_kwargs = mock_call.call_args.kwargs
-            assert call_kwargs["num_ctx"] == 2048
-            assert call_kwargs["keep_alive"] == "10m"
+            assert call_kwargs["num_ctx"] == 4096
+            assert call_kwargs["keep_alive"] == "15m"
 
     @pytest.mark.asyncio
     async def test_non_ollama_omits_num_ctx_and_keep_alive(self) -> None:
-        cfg = LLMConfig(model="openai/gpt-4o", num_ctx=2048, keep_alive="10m")
+        cfg = LLMConfig(model="openai/gpt-4o")
         gw = LLMGateway(cfg)
         mock_resp = _make_mock_response("ok", model="openai/gpt-4o")
 

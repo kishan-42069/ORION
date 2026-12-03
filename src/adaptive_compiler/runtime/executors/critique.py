@@ -14,10 +14,7 @@ from adaptive_compiler.runtime.context import ExecutionContext
 from adaptive_compiler.runtime.executors.base import ExecutorServices, NodeResult
 
 _CRITIQUE_SYSTEM = (
-    "You are a rigorous quality evaluator. Critique the given answer to the "
-    "question. Identify factual errors, logical gaps, unsupported claims, and "
-    "missing information. Rate severity as 'low', 'medium', or 'high'.\n"
-    "Be concise. If the answer is correct and complete, say so with severity 'low'."
+    "Critique the answer concisely for errors or gaps. Rate severity: low, medium, or high."
 )
 
 

@@ -346,3 +346,46 @@ class TestDirectInlineFastPathAPI:
                 data = resp.json()
                 assert data["dag_node_count"] > 1
                 assert data["profile"]["retrieval_need"] == "mandatory"
+
+
+    def test_word_math_routes_to_two_node_reasoning_fast_inline(self) -> None:
+        from unittest.mock import AsyncMock, MagicMock, patch
+        from fastapi.testclient import TestClient
+        from adaptive_compiler.api.server import AppSettings, create_app
+
+        app = create_app(AppSettings(model_name="ollama/rnj-1-16k:latest"))
+        with TestClient(app) as client:
+            mock_gw = MagicMock()
+            mock_gw.complete = AsyncMock(
+                return_value=MagicMock(
+                    content="Let ball = x, bat = x + 100. 2*x + 100 = 110, so 105 + 5 = 110. The ball costs ₹5.",
+                    prompt_tokens=90,
+                    completion_tokens=45,
+                    model="ollama/rnj-1-16k:latest",
+                    total_tokens=135,
+                )
+            )
+            mock_gw.complete_structured = AsyncMock()
+            with patch("adaptive_compiler.api.routes.get_gateway", return_value=mock_gw):
+                q = (
+                    "A bat and a ball cost ₹110 in total. The bat costs ₹100 more than the ball. "
+                    "How much does the ball cost? Verify your math before answering."
+                )
+                resp = client.post("/tasks", json={"query": q})
+                assert resp.status_code == 202
+                data = resp.json()
+                assert data["status"] == "completed"
+                assert data["dag_node_count"] == 2
+                assert data["profile"]["metadata"]["route"] == "REASONING_FAST"
+                assert data["profile"]["metadata"]["retrieval_strategy"] == "NO_RETRIEVAL"
+
+                tid = data["task_id"]
+                res = client.get(f"/tasks/{tid}")
+                assert res.status_code == 200
+                assert "₹5" in res.json()["final_answer"]
+
+                trace = client.get(f"/tasks/{tid}/trace").json()
+                assert trace["success"] is True
+                assert trace["total_tokens"] < 300
+                assert [n["node_type"] for n in trace["nodes"]] == ["solve", "verify"]
+                mock_gw.complete.assert_awaited_once()

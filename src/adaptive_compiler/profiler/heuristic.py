@@ -45,6 +45,11 @@ _MATH_KEYWORDS = re.compile(
     re.IGNORECASE,
 )
 
+_WORD_MATH_PATTERN = re.compile(
+    r"(?=.*\d)(?=.*\b(cost|costs|price|total|more\s+than|less\s+than|how\s+much|how\s+many|sum|difference|product|ratio|percent|percentage|age|years\s+old|speed|distance|time|minutes|hours|apples|balls|coins|bat|train|profit|loss|discount|verify\s+your\s+math)\b)",
+    re.IGNORECASE | re.DOTALL,
+)
+
 _CODE_SYNTAX_PATTERN = re.compile(
     r"(```[a-zA-Z]*\n[\s\S]*?\n```|def\s+\w+\s*\(|class\s+\w+(\s*\(.*?\))?\s*:|import\s+[a-zA-Z_]\w*|from\s+[a-zA-Z_]\w*\s+import|function\s+\w+\s*\(|const\s+\w+\s*=|let\s+\w+\s*=)",
 )
@@ -78,7 +83,7 @@ def apply_heuristics(
     freshness_needed = bool(_FRESHNESS_PATTERN.search(text))
     is_multihop = bool(_MULTIHOP_PATTERN.search(text))
 
-    # 1. Greetings / Trivial Conversational (no attachments, short)
+    # 1. Condition A: Greetings / Trivial Conversational (no attachments, short)
     if not has_attachments and _GREETING_PATTERN.match(text) and token_count <= 6:
         reasons.append("Matched greeting/conversational pattern")
         return HeuristicResult(
@@ -92,8 +97,13 @@ def apply_heuristics(
             reasons=reasons,
         )
 
-    # 2. Pure Arithmetic (short, no attachments) vs Symbolic Math
-    if not has_attachments and token_count < 15 and not is_multihop and _ARITHMETIC_PATTERN.match(text):
+    # 2. Condition A: Pure Arithmetic (short, no attachments)
+    if (
+        not has_attachments
+        and token_count < 15
+        and not is_multihop
+        and _ARITHMETIC_PATTERN.match(text)
+    ):
         reasons.append("Matched trivial arithmetic pattern")
         return HeuristicResult(
             matched=True,
@@ -106,19 +116,7 @@ def apply_heuristics(
             reasons=reasons,
         )
 
-    if _MATH_KEYWORDS.search(text):
-        reasons.append("Matched symbolic math keyword pattern")
-        return HeuristicResult(
-            matched=True,
-            task_type=TaskType.CODE_MATH,
-            complexity_score=0.4,
-            uncertainty_score=0.05,
-            knowledge_freshness_needed=False,
-            retrieval_need=RetrievalNeed.NONE,
-            reasons=reasons,
-        )
-
-    # 3. Straightforward short single-fact / definition queries (no docs, no freshness, no multihop)
+    # 3. Condition A: Straightforward short single-fact / definition queries
     if (
         not has_attachments
         and not freshness_needed
@@ -138,7 +136,39 @@ def apply_heuristics(
             reasons=reasons,
         )
 
-    # 4. Explicit Code snippets or programming requests
+    # 4. Condition B: Self-contained math/logic word problem (no docs, no freshness/multihop)
+    if (
+        not has_attachments
+        and not freshness_needed
+        and not is_multihop
+        and _WORD_MATH_PATTERN.search(text)
+    ):
+        reasons.append("Matched self-contained math/logic word problem pattern")
+        return HeuristicResult(
+            matched=True,
+            task_type=TaskType.REASONING,
+            complexity_score=0.45,
+            uncertainty_score=0.1,
+            knowledge_freshness_needed=False,
+            retrieval_need=RetrievalNeed.NONE,
+            route="REASONING_FAST",
+            reasons=reasons,
+        )
+
+    # 5. Symbolic Math Keywords
+    if _MATH_KEYWORDS.search(text):
+        reasons.append("Matched symbolic math keyword pattern")
+        return HeuristicResult(
+            matched=True,
+            task_type=TaskType.CODE_MATH,
+            complexity_score=0.4,
+            uncertainty_score=0.05,
+            knowledge_freshness_needed=False,
+            retrieval_need=RetrievalNeed.NONE,
+            reasons=reasons,
+        )
+
+    # 6. Explicit Code snippets or programming requests
     if _CODE_SYNTAX_PATTERN.search(text) or _CODE_KEYWORDS.search(text):
         reasons.append("Matched code syntax or programming request pattern")
         return HeuristicResult(
@@ -151,7 +181,7 @@ def apply_heuristics(
             reasons=reasons,
         )
 
-    # 5. Explicit Document Attachments with queries
+    # 7. Explicit Document Attachments with queries
     if has_attachments:
         reasons.append("Task includes explicit document attachments")
         return HeuristicResult(
@@ -164,7 +194,7 @@ def apply_heuristics(
             reasons=reasons,
         )
 
-    # 6. Multi-Hop Comparison
+    # 8. Multi-Hop Comparison
     if is_multihop:
         reasons.append("Matched multi-hop comparison pattern")
         return HeuristicResult(

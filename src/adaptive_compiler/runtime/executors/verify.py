@@ -1,17 +1,17 @@
 """VERIFY node executor.
 
-Delegates to VerifierService for three-tier verification:
-  Tier 1 — deterministic (always)
-  Tier 2 — evidence grounding (when chunks exist in context)
-  Tier 3 — LLM critique (high-complexity + high-uncertainty only)
+Delegates to VerifierService for three-tier verification, or runs fast
+deterministic Tier-1 verification with at most 1 retry for REASONING_FAST.
 """
 
 from __future__ import annotations
 
+from adaptive_compiler.adapters.llm import LLMConfig, compute_session_num_ctx
 from adaptive_compiler.domain.models import ExecutionNode
 from adaptive_compiler.domain.rag_models import EvidenceChunk
 from adaptive_compiler.runtime.context import ExecutionContext
 from adaptive_compiler.runtime.executors.base import ExecutorServices, NodeResult
+from adaptive_compiler.verifier.deterministic import run_tier1
 from adaptive_compiler.verifier.service import VerifierService
 
 
@@ -20,8 +20,7 @@ async def execute_verify(
     context: ExecutionContext,
     services: ExecutorServices,
 ) -> NodeResult:
-    """Run all applicable verification tiers on the best available answer."""
-    # Collect the best answer text from upstream outputs.
+    """Run applicable verification checks on the best available answer."""
     answer_text = ""
     for payload in context.all_outputs().values():
         if isinstance(payload, dict):
@@ -29,11 +28,54 @@ async def execute_verify(
                 if key in payload and isinstance(payload[key], str):
                     answer_text = payload[key]
 
-    # Collect evidence chunks from context.
+    query = context.profile.raw_task
     chunks: list[EvidenceChunk] = list(context.evidence)
 
-    # Build the original query from context profile.
-    query = context.profile.raw_task
+    # Fast deterministic path for REASONING_FAST (0 LLM calls unless verification fails)
+    if node.input_payload.get("deterministic_only"):
+        tier1 = run_tier1(answer_text)
+        max_retries = int(node.input_payload.get("max_retries", 1))
+        prompt_tokens = 0
+        completion_tokens = 0
+        repaired_answer = answer_text
+
+        if not tier1.passed and max_retries >= 1:
+            issues_str = "; ".join(tier1.issues)
+            cfg = LLMConfig(
+                temperature=0.0,
+                max_tokens=min(node.budget.max_tokens, 512),
+                timeout=node.budget.timeout_seconds,
+                num_ctx=compute_session_num_ctx(has_documents=bool(chunks)),
+            )
+            resp = await services.gateway.complete(
+                messages=[
+                    {
+                        "role": "system",
+                        "content": "Fix the math error concisely and state the final answer.",
+                    },
+                    {
+                        "role": "user",
+                        "content": f"Q: {query}\nPrior answer: {answer_text}\nIssues: {issues_str}",
+                    },
+                ],
+                config=cfg,
+            )
+            repaired_answer = resp.content
+            prompt_tokens = resp.prompt_tokens
+            completion_tokens = resp.completion_tokens
+            tier1 = run_tier1(repaired_answer)
+
+        return NodeResult(
+            output={
+                "passed": tier1.passed,
+                "failure_summary": "; ".join(tier1.issues) if tier1.issues else "",
+                "tier1_passed": tier1.passed,
+                "tier1_issues": tier1.issues,
+                "final_answer": repaired_answer,
+            },
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+        )
 
     svc = VerifierService()
     result = await svc.verify(
@@ -44,7 +86,6 @@ async def execute_verify(
         llm=services.gateway,
     )
 
-    # Flatten result for context storage.
     tier3_tokens = result.tier3.tokens_used if result.tier3 else 0
 
     return NodeResult(

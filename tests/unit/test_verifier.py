@@ -419,3 +419,18 @@ class TestVerifierService:
             llm=llm,
         )
         assert result.failure_summary != ""
+
+
+class TestDeterministicEquations:
+    def test_valid_equations_pass(self) -> None:
+        from adaptive_compiler.verifier.deterministic import check_math_equations
+
+        issues = check_math_equations("Ball = 5, Bat = 100 + 5 = 105, Total = 105 + 5 = 110.")
+        assert issues == []
+
+    def test_invalid_equation_detected(self) -> None:
+        from adaptive_compiler.verifier.deterministic import check_math_equations
+
+        issues = check_math_equations("If ball is 10, then 100 + 10 = 120.")
+        assert len(issues) == 1
+        assert "Equation mismatch" in issues[0]

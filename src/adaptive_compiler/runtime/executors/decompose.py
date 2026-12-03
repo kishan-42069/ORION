@@ -15,10 +15,7 @@ from adaptive_compiler.runtime.context import ExecutionContext
 from adaptive_compiler.runtime.executors.base import ExecutorServices, NodeResult
 
 _DECOMPOSE_SYSTEM = (
-    "You are a task decomposition specialist. Break the given complex task into "
-    "2-4 independent sub-tasks that can be solved in parallel. Each sub-task "
-    "should be a clear, self-contained question or action.\n"
-    'Return JSON: {"sub_tasks": ["sub-task 1", "sub-task 2", ...]}'
+    'Split the task into 2-4 parallel sub-tasks. Return JSON: {"sub_tasks": ["..."]}'
 )
 
 

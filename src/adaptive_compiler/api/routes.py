@@ -47,6 +47,7 @@ class TaskRequest(BaseModel):
     sources: list[str] | None = None
     constraints: dict[str, Any] | None = None
     budget: BudgetOverride | None = None
+    enable_heuristic_gate: bool | None = None
     enable_heuristic_fastpath: bool | None = None
     async_durable: bool | None = None
 
@@ -149,11 +150,12 @@ async def submit_task(
         timeout_seconds=budget_override.timeout_seconds,
     )
 
-    fastpath = (
-        settings.enable_heuristic_fastpath
-        if request.enable_heuristic_fastpath is None
-        else request.enable_heuristic_fastpath
-    )
+    if request.enable_heuristic_gate is not None:
+        fastpath = request.enable_heuristic_gate
+    elif request.enable_heuristic_fastpath is not None:
+        fastpath = request.enable_heuristic_fastpath
+    else:
+        fastpath = settings.enable_heuristic_gate and settings.enable_heuristic_fastpath
     profiler = TaskProfiler(llm_gateway=gateway, enable_heuristic_fastpath=fastpath)
     try:
         profile = await profiler.profile(
@@ -175,6 +177,17 @@ async def submit_task(
             metadata={"profiling_path": "fallback"},
         )
 
+    if request.budget is None and settings.timeout_seconds > profile.budget_allocation.timeout_seconds:
+        profile = profile.model_copy(
+            update={
+                "budget_allocation": profile.budget_allocation.model_copy(
+                    update={"timeout_seconds": settings.timeout_seconds}
+                )
+            }
+        )
+    elif request.budget is not None:
+        profile = profile.model_copy(update={"budget_allocation": budget})
+
     compiler = ReasoningCompiler()
     dag = compiler.compile(profile)
     node_count = len(dag.nodes)
@@ -194,11 +207,13 @@ async def submit_task(
         if request.async_durable is None
         else request.async_durable
     )
-    is_direct_single = (
-        node_count == 1
-        and (profile.metadata.get("route") == "DIRECT" or not use_async_durable)
+    from adaptive_compiler.domain.enums import RetrievalNeed
+    is_fast_inline = (
+        node_count <= 2
+        and profile.retrieval_need == RetrievalNeed.NONE
+        and not use_async_durable
     )
-    if is_direct_single and not use_async_durable:
+    if is_fast_inline:
         await _run_task(task_id, gateway, settings)
         final_status = str(_task_store[task_id]["status"])
         return TaskResponse(
@@ -272,11 +287,19 @@ async def _run_task(task_id: str, gateway: Any, settings: AppSettings) -> None:
 
     try:
         async with async_trace_phase("orion.task.execute", task_id=task_id):
+            if settings.max_workers is not None:
+                workers = settings.max_workers
+            elif settings.model_name.startswith(("ollama/", "ollama_chat/")):
+                workers = 1
+            else:
+                workers = 4
+
             engine = AsyncExecutionEngine(
                 dag=dag,
                 context=context,
                 services=services,
-                global_timeout_seconds=budget.timeout_seconds,
+                max_workers=workers,
+                global_timeout_seconds=max(budget.timeout_seconds, profile.budget_allocation.timeout_seconds),
             )
             trace = await engine.run()
 
@@ -314,7 +337,6 @@ async def get_task_result(task_id: str) -> TaskResultResponse:
             uncertainty_level = payload.get("uncertainty_level", "none")
             uncertainty_reasons = payload.get("uncertainty_reasons", [])
             injection_warnings = []
-            break
     if not final_answer:
         for payload in result.values():
             if isinstance(payload, dict) and "answer" in payload:

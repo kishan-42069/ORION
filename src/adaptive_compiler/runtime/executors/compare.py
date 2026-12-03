@@ -13,10 +13,7 @@ from adaptive_compiler.runtime.context import ExecutionContext
 from adaptive_compiler.runtime.executors.base import ExecutorServices, NodeResult
 
 _COMPARE_SYSTEM = (
-    "You are a critical evaluator. You are given multiple candidate answers "
-    "to the same question. Select the most accurate, complete, and well-reasoned "
-    "answer, or synthesise a merged answer if they are complementary. "
-    "Return only the final best answer without preamble."
+    "Pick or merge the most accurate candidate answer. Return only the final answer."
 )
 
 

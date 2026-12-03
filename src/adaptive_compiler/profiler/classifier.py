@@ -25,27 +25,11 @@ class ClassifierOutput(BaseModel):
     rationale: str = Field(min_length=1)
 
 
-_CLASSIFIER_SYSTEM_PROMPT = """You are an expert AI Task Profiler and Reasoning Architect.
-Analyze the user request and classify its cognitive and operational requirements.
-
-Classification categories for task_type:
-- direct_qa: Simple, single-turn factual questions with low complexity.
-- reasoning: Multi-step logical deduction, algorithmic puzzles, or planning.
-- knowledge_retrieval: Factual or domain questions requiring external knowledge or document evidence.
-- multi_hop: Complex questions requiring linking multiple distinct pieces of evidence across sources.
-- code_math: Code generation, syntax debugging, script execution, or symbolic math.
-- tool_assisted: Tasks needing specific tool or API executions.
-
-Guidelines:
-- complexity_score: 0.0 (trivial, 1 step) to 1.0 (highly complex, many dependencies).
-- uncertainty_score: 0.0 (fully deterministic/well-defined) to 1.0 (underspecified or ambiguous).
-- knowledge_freshness_needed: True if the query asks about recent, real-time, or constantly changing events.
-- retrieval_need:
-    * none: Can be answered strictly from model weights, arithmetic, or pure reasoning.
-    * optional: Helpful for verification or citations, but core logic can proceed without it.
-    * mandatory: Impossible to answer reliably without external document retrieval.
-- rationale: A concise 1-sentence explanation of your assessment.
-"""
+_CLASSIFIER_SYSTEM_PROMPT = (
+    "Classify task_type (direct_qa|reasoning|knowledge_retrieval|multi_hop|code_math|tool_assisted), "
+    "complexity_score (0-1), uncertainty_score (0-1), knowledge_freshness_needed (bool), "
+    "retrieval_need (none|optional|mandatory), and a 1-sentence rationale."
+)
 
 
 class TaskClassifier:

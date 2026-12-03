@@ -11,6 +11,7 @@ from adaptive_compiler.compiler.strategies import (
     build_direct_path,
     build_hybrid_decomposed_path,
     build_reasoning_chain_path,
+    build_reasoning_fast_path,
 )
 from adaptive_compiler.domain.enums import RetrievalNeed, TaskType
 from adaptive_compiler.domain.models import TaskProfile
@@ -38,6 +39,13 @@ def _route(profile: TaskProfile) -> DAG:
         or (task_type == TaskType.DIRECT_QA and complexity < 0.3)
     ):
         return build_direct_path(profile)
+
+    # Strategy 1b — Fast Reasoning Path (2-node SOLVE -> DETERMINISTIC_VERIFY)
+    if (
+        retrieval_need == RetrievalNeed.NONE
+        and profile.metadata.get("route") == "REASONING_FAST"
+    ):
+        return build_reasoning_fast_path(profile)
 
     # Strategy 2 — Reasoning-Only Path
     # Complex reasoning, algorithms, or math without knowledge gaps.

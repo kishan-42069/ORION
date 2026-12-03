@@ -17,15 +17,7 @@ if TYPE_CHECKING:
 _CITATION_RE = re.compile(r"\[Doc(\d+)(?:,\s*p\.(\d+))?\]")
 
 _SYNTHESIS_PROMPT = """\
-You are a precise, citation-driven answer generator. Answer the question below
-using ONLY the provided evidence chunks. Each chunk is labelled [DocN] where N
-is its index (1-based).
-
-Rules:
-- Cite every factual claim with [DocN] or [DocN, p.P] immediately after the claim.
-- Do NOT fabricate information not present in the chunks.
-- If the evidence is insufficient to answer fully, say so explicitly.
-- Be concise and factual.
+Answer concisely using ONLY the [DocN] evidence below. Cite claims as [DocN] or [DocN, p.P]. State if evidence is insufficient.
 
 Question: {query}
 

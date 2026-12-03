@@ -292,3 +292,14 @@ class TestReasoningCompilerRouting:
         profile = profile.model_copy(update={"metadata": {"route": "DIRECT"}})
         dag = _route(profile)
         assert _node_types(dag) == {NodeType.SOLVE}
+
+    def test_reasoning_fast_route_compiles_two_node_graph(self) -> None:
+        profile = _make_profile(TaskType.REASONING, complexity=0.45, retrieval_need=RetrievalNeed.NONE)
+        profile = profile.model_copy(update={"metadata": {"route": "REASONING_FAST"}})
+        dag = _route(profile)
+        nodes = dag.all_nodes()
+        assert len(nodes) == 2
+        assert _node_types(dag) == {NodeType.SOLVE, NodeType.VERIFY}
+        verify_node = next(n for n in nodes if n.node_type == NodeType.VERIFY)
+        assert verify_node.input_payload.get("deterministic_only") is True
+        assert verify_node.input_payload.get("max_retries") == 1

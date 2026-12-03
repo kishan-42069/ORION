@@ -235,3 +235,21 @@ class TestTaskProfilerService:
         profile = await profiler.profile("2+2")
         assert profile.metadata.get("profiling_path") == "model_assisted"
         mock_llm.complete_structured.assert_awaited_once()
+
+
+    @pytest.mark.asyncio
+    async def test_word_math_emits_reasoning_fast_profile(self) -> None:
+        mock_llm = MagicMock(spec=LLMGateway)
+        mock_llm.complete_structured = AsyncMock()
+        profiler = TaskProfiler(llm_gateway=mock_llm)
+
+        q = (
+            "A bat and a ball cost ₹110 in total. The bat costs ₹100 more than the ball. "
+            "How much does the ball cost? Verify your math before answering."
+        )
+        profile = await profiler.profile(q)
+        assert profile.metadata.get("route") == "REASONING_FAST"
+        assert profile.metadata.get("complexity") == "MEDIUM"
+        assert profile.metadata.get("retrieval_strategy") == "NO_RETRIEVAL"
+        assert profile.retrieval_need == RetrievalNeed.NONE
+        mock_llm.complete_structured.assert_not_called()
