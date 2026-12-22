@@ -101,6 +101,8 @@ class ExecutionTrace(BaseModel):
     profile: TaskProfile
     graph_snapshot: ExecutionGraphModel
     node_records: list[NodeRecord] = Field(default_factory=list)
+    total_prompt_tokens: int = Field(ge=0, default=0)
+    total_completion_tokens: int = Field(ge=0, default=0)
     total_tokens: int = Field(ge=0, default=0)
     total_llm_calls: int = Field(ge=0, default=0)
     total_retrieval_rounds: int = Field(ge=0, default=0)

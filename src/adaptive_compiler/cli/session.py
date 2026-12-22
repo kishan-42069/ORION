@@ -21,6 +21,7 @@ from adaptive_compiler.cli.renderers import (
     render_status,
     render_trace_nodes,
     render_welcome,
+    trace_nodes_to_dicts,
 )
 
 
@@ -225,6 +226,11 @@ async def run_interactive_session(
                                 "duration_seconds": nr.duration_seconds or 0.0,
                                 "prompt_tokens": nr.token_usage.get("prompt", 0),
                                 "completion_tokens": nr.token_usage.get("completion", 0),
+                                "total_tokens": nr.token_usage.get(
+                                    "total",
+                                    nr.token_usage.get("prompt", 0)
+                                    + nr.token_usage.get("completion", 0),
+                                ),
                                 "error": nr.error,
                                 "details": nr.details,
                             }
@@ -237,7 +243,13 @@ async def run_interactive_session(
                         (t.trace for t in reversed(session.turns) if t.trace), None
                     )
                     if last_trace and isinstance(last_trace, dict):
-                        render_trace_nodes(console, last_trace.get("nodes", []))
+                        render_trace_nodes(
+                            console,
+                            last_trace.get("nodes", []),
+                            total_prompt_tokens=last_trace.get("total_prompt_tokens"),
+                            total_completion_tokens=last_trace.get("total_completion_tokens"),
+                            total_tokens=last_trace.get("total_tokens"),
+                        )
                     else:
                         console.print("[dim]No trace recorded in this session yet.[/dim]")
                 continue
@@ -286,22 +298,10 @@ async def run_interactive_session(
         trace_payload: dict[str, Any] | None = None
         if result.trace is not None:
             trace_payload = {
-                "nodes": [
-                    {
-                        "node_type": nr.node_type.value
-                        if hasattr(nr.node_type, "value")
-                        else str(nr.node_type),
-                        "status": nr.status.value
-                        if hasattr(nr.status, "value")
-                        else str(nr.status),
-                        "duration_seconds": nr.duration_seconds or 0.0,
-                        "prompt_tokens": nr.token_usage.get("prompt", 0),
-                        "completion_tokens": nr.token_usage.get("completion", 0),
-                        "error": nr.error,
-                        "details": nr.details,
-                    }
-                    for nr in result.trace.node_records
-                ]
+                "total_prompt_tokens": result.trace.total_prompt_tokens,
+                "total_completion_tokens": result.trace.total_completion_tokens,
+                "total_tokens": result.trace.total_tokens,
+                "nodes": trace_nodes_to_dicts(result.trace.node_records),
             }
 
         session.add_turn(

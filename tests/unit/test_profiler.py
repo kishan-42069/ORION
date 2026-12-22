@@ -253,3 +253,18 @@ class TestTaskProfilerService:
         assert profile.metadata.get("retrieval_strategy") == "NO_RETRIEVAL"
         assert profile.retrieval_need == RetrievalNeed.NONE
         mock_llm.complete_structured.assert_not_called()
+
+
+    @pytest.mark.asyncio
+    async def test_compare_according_to_ingested_document_routes_to_rag_fast(self) -> None:
+        mock_llm = MagicMock(spec=LLMGateway)
+        mock_llm.complete_structured = AsyncMock()
+        profiler = TaskProfiler(llm_gateway=mock_llm)
+
+        profile = await profiler.profile(
+            "Compare how ORION handles verification vs. selective replanning according to the ingested document."
+        )
+        assert profile.task_type == TaskType.KNOWLEDGE_RETRIEVAL
+        assert profile.retrieval_need == RetrievalNeed.MANDATORY
+        assert profile.metadata.get("route") == "RAG_FAST"
+        mock_llm.complete_structured.assert_not_called()

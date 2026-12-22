@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
+from typing import Any
 
 from adaptive_compiler.adapters.embeddings import EmbeddingAdapter
 from adaptive_compiler.domain.enums import RetrievalRoute, SufficiencyState
@@ -59,6 +60,8 @@ class RetrievalResult:
     rounds_taken: int = 0
     stop_reason: str = "not_started"
     total_queries_issued: int = 0
+    retrieved_chunks: list[EvidenceChunk] = field(default_factory=list)
+    pruned_chunks: list[dict[str, Any]] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------

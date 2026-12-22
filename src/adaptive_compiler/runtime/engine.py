@@ -91,8 +91,17 @@ class AsyncExecutionEngine:
 
             # Record output & tokens
             self._context.add_output(node_id, result.output)
-            if result.prompt_tokens or result.completion_tokens:
-                self._context.add_tokens(result.prompt_tokens, result.completion_tokens)
+            effective_total = (
+                result.total_tokens
+                if result.total_tokens is not None
+                else (result.prompt_tokens + result.completion_tokens)
+            )
+            if result.prompt_tokens or result.completion_tokens or effective_total:
+                self._context.add_tokens(
+                    result.prompt_tokens,
+                    result.completion_tokens,
+                    total=effective_total,
+                )
 
             duration = time.monotonic() - start
             self._dag.update_node_status(node_id, NodeStatus.COMPLETED)
@@ -105,6 +114,10 @@ class AsyncExecutionEngine:
                     token_usage={
                         "prompt": result.prompt_tokens,
                         "completion": result.completion_tokens,
+                        "total": max(
+                            effective_total,
+                            result.prompt_tokens + result.completion_tokens,
+                        ),
                     },
                     details=result.trace_details,
                 )

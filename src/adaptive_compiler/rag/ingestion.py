@@ -91,33 +91,107 @@ def _load_txt(path: Path) -> list[tuple[str, str, int]]:
     return [(text, "", 0)]
 
 
-def _load_markdown(path: Path) -> list[tuple[str, str, int]]:
-    """Load Markdown with header-aware splitting.
+_ATX_HEADING_RE = re.compile(r"^#{1,3}\s+(.+?)(?:\s+#+)?$")
+_INLINE_ATX_HEADING_RE = re.compile(r"^#{1,4}\s+(.+?)(?:\s+#+)?$")
+_STRUCTURAL_LINE_RE = re.compile(
+    r"^(?:Section|Chapter|Appendix|Part)\s+[A-Za-z0-9\.]+(?:\s*[:\-—]\s*.+|\s+.+)?$",
+    re.IGNORECASE,
+)
 
-    Splits on ATX headers (# / ## / ###) and treats each section as a block.
-    """
-    text = path.read_text(encoding="utf-8", errors="replace")
-    header_pattern = re.compile(r"^(#{1,3})\s+(.+)$", re.MULTILINE)
-    sections: list[tuple[str, str, int]] = []
-    matches = list(header_pattern.finditer(text))
 
-    if not matches:
+def _match_fence_open(stripped: str) -> tuple[str, int] | None:
+    """Detect an opening CommonMark backtick or tilde code fence (``` or ~~~)."""
+    if stripped.startswith("```"):
+        ticks = len(stripped) - len(stripped.lstrip("`"))
+        info = stripped[ticks:]
+        if ticks >= 3 and "`" not in info:
+            return ("`", ticks)
+    elif stripped.startswith("~~~"):
+        tildes = len(stripped) - len(stripped.lstrip("~"))
+        if tildes >= 3:
+            return ("~", tildes)
+    return None
+
+
+def _is_fence_close(stripped: str, fence_char: str, fence_len: int) -> bool:
+    """Detect a closing code fence matching the opening fence character and length."""
+    if not stripped.startswith(fence_char):
+        return False
+    run = len(stripped) - len(stripped.lstrip(fence_char))
+    return run >= fence_len and not stripped[run:].strip()
+
+
+def _split_sections_fence_aware(
+    text: str,
+    *,
+    max_atx_level: int = 3,
+    include_structural: bool = False,
+    keep_heading_in_body: bool = False,
+) -> list[tuple[str, str, int]]:
+    """Split Markdown/structured text while ignoring headings inside fenced code blocks."""
+    atx_re = _INLINE_ATX_HEADING_RE if max_atx_level >= 4 else _ATX_HEADING_RE
+    lines = text.splitlines()
+    raw_sections: list[tuple[str, str]] = []
+
+    current_header = ""
+    current_lines: list[str] = []
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+
+    for line in lines:
+        leading_spaces = len(line) - len(line.lstrip(" "))
+        stripped = line.lstrip(" ")
+
+        if not in_fence:
+            if leading_spaces <= 3:
+                opened = _match_fence_open(stripped)
+                if opened is not None:
+                    in_fence = True
+                    fence_char, fence_len = opened
+                    current_lines.append(line)
+                    continue
+
+            atx_match = atx_re.match(stripped) if leading_spaces <= 3 else None
+            struct_match = (
+                _STRUCTURAL_LINE_RE.match(stripped)
+                if include_structural and atx_match is None and leading_spaces <= 3
+                else None
+            )
+
+            if atx_match is not None or struct_match is not None:
+                prev_body = "\n".join(current_lines).strip()
+                if prev_body:
+                    raw_sections.append((prev_body, current_header))
+                current_header = (
+                    atx_match.group(1).strip() if atx_match is not None else stripped.strip()
+                )
+                current_lines = [line] if keep_heading_in_body else []
+                continue
+        elif leading_spaces <= 3 and _is_fence_close(stripped, fence_char, fence_len):
+            in_fence = False
+
+        current_lines.append(line)
+
+    tail_body = "\n".join(current_lines).strip()
+    if tail_body:
+        raw_sections.append((tail_body, current_header))
+
+    if not raw_sections:
         return [(text, "", 0)]
 
-    for i, m in enumerate(matches):
-        start = m.end()
-        end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
-        body = text[start:end].strip()
-        header = m.group(2).strip()
-        if body:
-            sections.append((body, header, i))
+    return [(body, header, idx) for idx, (body, header) in enumerate(raw_sections)]
 
-    # Capture text before first header
-    preamble = text[: matches[0].start()].strip()
-    if preamble:
-        sections.insert(0, (preamble, "", 0))
 
-    return sections
+def _load_markdown(path: Path) -> list[tuple[str, str, int]]:
+    """Load Markdown with fence-aware ATX header splitting."""
+    text = path.read_text(encoding="utf-8", errors="replace")
+    return _split_sections_fence_aware(
+        text,
+        max_atx_level=3,
+        include_structural=False,
+        keep_heading_in_body=False,
+    )
 
 
 def _load_html(path: Path) -> list[tuple[str, str, int]]:
@@ -256,33 +330,14 @@ def ingest_document(
     return chunks
 
 
-_STRUCTURAL_HEADER_RE = re.compile(
-    r"^(?:#{1,4}\s+(.+)|(?:Section|Chapter|Appendix|Part)\s+[A-Za-z0-9\.]+(?:\s*[:\-—]\s*.+|\s+.+)?)$",
-    re.IGNORECASE | re.MULTILINE,
-)
-
-
 def _split_inline_sections(text: str) -> list[tuple[str, str, int]]:
-    """Split inline text on Markdown headings or Section/Chapter headings."""
-    matches = list(_STRUCTURAL_HEADER_RE.finditer(text))
-    if not matches:
-        return [(text, "", 0)]
-
-    sections: list[tuple[str, str, int]] = []
-    preamble = text[: matches[0].start()].strip()
-    if preamble:
-        sections.append((preamble, "", 0))
-
-    for i, m in enumerate(matches):
-        raw_header = (m.group(1) or m.group(0)).strip()
-        # Keep the heading line in the body so keyword search matches both heading and content.
-        start = m.start()
-        end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
-        body = text[start:end].strip()
-        if body:
-            sections.append((body, raw_header, i))
-
-    return sections if sections else [(text, "", 0)]
+    """Split inline text on Markdown headings or Section/Chapter headings outside code fences."""
+    return _split_sections_fence_aware(
+        text,
+        max_atx_level=4,
+        include_structural=True,
+        keep_heading_in_body=True,
+    )
 
 
 def ingest_text(

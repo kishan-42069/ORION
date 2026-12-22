@@ -434,3 +434,76 @@ class TestDeterministicEquations:
         issues = check_math_equations("If ball is 10, then 100 + 10 = 120.")
         assert len(issues) == 1
         assert "Equation mismatch" in issues[0]
+
+
+class TestCitationVerification:
+    def test_aligned_citations_and_conclusion_pass(self) -> None:
+        from adaptive_compiler.verifier.grounding import verify_answer_citations
+
+        chunks = [
+            _chunk(
+                "c1",
+                "Generated outputs pass through tiered verification checks combining deterministic AST checks and citation checks.",
+            ),
+            _chunk(
+                "c2",
+                "Selective replanning recomputes only the failed node and its downstream dependents while preserving intermediate valid outputs.",
+            ),
+        ]
+        answer = (
+            "- **Verification:** Generated outputs pass through tiered verification checks using deterministic AST checks [Doc1].\n"
+            "- **Selective Replanning:** Recomputes only the failed node and its downstream dependents while preserving intermediate valid outputs [Doc2].\n\n"
+            "**Conclusion:** Grounded in Docs 1 & 2."
+        )
+        res = verify_answer_citations(answer, chunks)
+        assert res.passed is True
+        assert res.warnings == []
+        assert res.orphan_conclusion_citations == []
+        assert res.misattributed_claims == []
+        assert res.ungrounded_quotes == []
+
+    def test_detects_orphan_conclusion_citation(self) -> None:
+        from adaptive_compiler.verifier.grounding import verify_answer_citations
+
+        chunks = [
+            _chunk("c1", "Tiered verification checks generated outputs using deterministic AST checks."),
+            _chunk("c2", "Selective replanning recomputes only the failed node and downstream dependents."),
+        ]
+        answer = (
+            "- Verification checks generated outputs deterministically with AST validation [Doc1].\n"
+            "- Selective replanning preserves intermediate outputs [Doc1].\n\n"
+            "**Conclusion:** Grounded in Docs 1 & 2."
+        )
+        res = verify_answer_citations(answer, chunks)
+        assert res.passed is False
+        assert 2 in res.orphan_conclusion_citations
+        assert any("Conclusion cites [Doc2]" in w for w in res.warnings)
+
+    def test_detects_doc1_vs_doc2_misattribution(self) -> None:
+        from adaptive_compiler.verifier.grounding import verify_answer_citations
+
+        chunks = [
+            _chunk("c1", "Generated outputs pass through tiered verification checks with deterministic AST validation."),
+            _chunk("c2", "Selective replanning recomputes only the failed node and downstream dependents keeping intermediate valid outputs."),
+        ]
+        answer = (
+            "- **Selective Replanning:** Recomputes only the failed node and downstream dependents while keeping intermediate valid outputs [Doc1].\n"
+        )
+        res = verify_answer_citations(answer, chunks)
+        assert res.passed is False
+        assert len(res.misattributed_claims) == 1
+        assert any("[Doc1]" in w and "[Doc2]" in w for w in res.warnings)
+
+    def test_detects_ungrounded_verbatim_quote(self) -> None:
+        from adaptive_compiler.verifier.grounding import verify_answer_citations
+
+        chunks = [
+            _chunk("c1", "Generated outputs pass through tiered verification checks combining deterministic AST checks."),
+        ]
+        answer = (
+            '- Verification acts as a "pre-execution safety check mechanism" before running nodes [Doc1].\n'
+        )
+        res = verify_answer_citations(answer, chunks)
+        assert res.passed is False
+        assert len(res.ungrounded_quotes) == 1
+        assert any("pre-execution safety check mechanism" in w for w in res.warnings)

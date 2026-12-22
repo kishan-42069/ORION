@@ -163,18 +163,35 @@ async def execute_solve(
         and (is_direct or is_fast_reasoning)
         and hasattr(services.gateway, "stream_complete")
     ):
+        import inspect
         parts: list[str] = []
-        async for delta in services.gateway.stream_complete(messages=messages, config=cfg):
+        usage_out: dict[str, int] = {}
+        sig = inspect.signature(services.gateway.stream_complete)
+        skwargs: dict[str, object] = {"messages": messages, "config": cfg}
+        if "usage_out" in sig.parameters:
+            skwargs["usage_out"] = usage_out
+        async for delta in services.gateway.stream_complete(**skwargs):  # type: ignore[arg-type]
             parts.append(delta)
             on_token(delta)
         content = "".join(parts)
         from adaptive_compiler.adapters.llm import LLMResponse
+        u_prompt = int(usage_out.get("prompt_tokens", 0) or 0)
+        u_comp = int(usage_out.get("completion_tokens", 0) or 0)
+        u_total = int(usage_out.get("total_tokens", 0) or 0)
+        if u_prompt == 0 and u_comp == 0 and u_total > 0:
+            p_tok = 0
+            c_tok = 0
+            t_tok = u_total
+        else:
+            p_tok = u_prompt or max(1, sum(len(m["content"].split()) for m in messages))
+            c_tok = u_comp or max(1, len(content.split()))
+            t_tok = max(u_total, p_tok + c_tok)
         response = LLMResponse(
             content=content,
             model="streamed",
-            prompt_tokens=max(1, sum(len(m["content"].split()) for m in messages)),
-            completion_tokens=max(1, len(content.split())),
-            total_tokens=max(1, sum(len(m["content"].split()) for m in messages) + len(content.split())),
+            prompt_tokens=p_tok,
+            completion_tokens=c_tok,
+            total_tokens=t_tok,
         )
     else:
         response = await services.gateway.complete(
@@ -186,8 +203,15 @@ async def execute_solve(
     if is_direct or is_fast_reasoning:
         output["final_answer"] = response.content
 
+    split_sum = response.prompt_tokens + response.completion_tokens
+    total_tok = (
+        response.total_tokens
+        if (response.prompt_tokens == 0 and response.completion_tokens == 0 and response.total_tokens > 0)
+        else max(response.total_tokens, split_sum)
+    )
     return NodeResult(
         output=output,
         prompt_tokens=response.prompt_tokens,
         completion_tokens=response.completion_tokens,
+        total_tokens=total_tok,
     )

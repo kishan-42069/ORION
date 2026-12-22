@@ -172,8 +172,9 @@ class LLMGateway:
         messages: list[dict[str, str]],
         *,
         config: LLMConfig | None = None,
+        usage_out: dict[str, int] | None = None,
     ) -> AsyncIterator[str]:
-        """Stream chat completion text deltas via LiteLLM."""
+        """Stream chat completion text deltas via LiteLLM and capture final usage if reported."""
         cfg = self._resolve_config(config)
         kwargs: dict[str, Any] = {
             "model": cfg.model,
@@ -192,6 +193,15 @@ class LLMGateway:
 
         response = await litellm.acompletion(**kwargs)
         async for chunk in response:
+            usage = getattr(chunk, "usage", None)
+            if usage is not None and usage_out is not None:
+                p = getattr(usage, "prompt_tokens", 0) or 0
+                c = getattr(usage, "completion_tokens", 0) or 0
+                t = getattr(usage, "total_tokens", 0) or (p + c)
+                if p or c or t:
+                    usage_out["prompt_tokens"] = int(p)
+                    usage_out["completion_tokens"] = int(c)
+                    usage_out["total_tokens"] = int(t)
             choices = getattr(chunk, "choices", None)
             if not choices:
                 continue

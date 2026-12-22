@@ -562,3 +562,19 @@ class TestDirectSolveFastPath:
         mock_gw.complete.assert_not_called()
         outputs = list(ctx.all_outputs().values())
         assert outputs[0]["final_answer"] == "4"
+
+
+    @pytest.mark.asyncio
+    async def test_profile_node_reuses_root_profile_without_redundant_call(self) -> None:
+        from adaptive_compiler.runtime.executors.profile import execute_profile
+
+        profile = _profile()
+        ctx = ExecutionContext(task_id=profile.task_id, profile=profile)
+        mock_profiler = MagicMock()
+        mock_profiler.profile = AsyncMock()
+        services = ExecutorServices(gateway=MagicMock(), profiler=mock_profiler)
+        node = _node("p1", node_type=NodeType.PROFILE)
+
+        res = await execute_profile(node, ctx, services)
+        assert res.output["task_type"] == profile.task_type.value
+        mock_profiler.profile.assert_not_awaited()

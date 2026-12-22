@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+from typing import Any
 
 from adaptive_compiler.domain.enums import SufficiencyState, TaskType
 from adaptive_compiler.domain.models import ExecutionNode
@@ -18,7 +19,7 @@ async def execute_synthesize(
     context: ExecutionContext,
     services: ExecutorServices,
 ) -> NodeResult:
-    """Generate final grounded answer with citations and uncertainty disclosure."""
+    """Generate final grounded answer with citations, uncertainty disclosure, and split tokens."""
     query = context.profile.raw_task
     chunks: list[EvidenceChunk] = list(context.evidence)
 
@@ -67,6 +68,29 @@ async def execute_synthesize(
         on_token=(getattr(services, "extra", None) or {}).get("on_token"),
     )
 
+    prompt_tok = result.prompt_tokens
+    completion_tok = result.completion_tokens
+    split_sum = prompt_tok + completion_tok
+    total_tok = (
+        result.tokens_used
+        if (prompt_tok == 0 and completion_tok == 0 and result.tokens_used > 0)
+        else max(result.tokens_used, split_sum)
+    )
+
+    details: dict[str, Any] = {
+        "short_circuited": result.tokens_used == 0 and not chunks,
+        "injected_chunks": [
+            {
+                "doc_ref": f"Doc{idx}",
+                "chunk_id": c.chunk_id[:12],
+                "section": c.metadata.get("section_header", ""),
+            }
+            for idx, c in enumerate(chunks, start=1)
+        ],
+        "citation_checks_passed": len(result.citation_warnings) == 0,
+        "citation_warnings": result.citation_warnings,
+    }
+
     return NodeResult(
         output={
             "final_answer": result.grounded_answer,
@@ -80,11 +104,13 @@ async def execute_synthesize(
                 for c in result.citations
             ],
             "invalid_citations": result.invalid_citations,
+            "citation_warnings": result.citation_warnings,
             "uncertainty_level": "none" if (strict_grounding and not chunks) else disclosure.level,
             "uncertainty_reasons": [] if (strict_grounding and not chunks) else disclosure.reasons,
             "injection_removals": result.injection_removals,
         },
-        prompt_tokens=result.tokens_used,
-        completion_tokens=0,
-        trace_details={"short_circuited": result.tokens_used == 0 and not chunks},
+        prompt_tokens=prompt_tok,
+        completion_tokens=completion_tok,
+        total_tokens=total_tok,
+        trace_details=details,
     )

@@ -20,6 +20,8 @@ class RunLogEntry(BaseModel):
     route: str = "UNKNOWN"
     retrieval_strategy: str = "NONE"
     dag_node_count: int = 0
+    total_prompt_tokens: int = 0
+    total_completion_tokens: int = 0
     total_tokens: int = 0
     total_llm_calls: int = 0
     total_duration_seconds: float = 0.0

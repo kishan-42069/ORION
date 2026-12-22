@@ -770,3 +770,159 @@ class TestSectionAwareMemoryRAG:
         )
         assert res_missing.assessment.state == SufficiencyState.INSUFFICIENT
         assert "section 99" in res_missing.assessment.missing_information_queries
+
+
+# ===========================================================================
+# 5. Code-Fence Markdown Ingestion & RAG_FAST Pruning Tests
+# ===========================================================================
+
+
+class TestFenceAwareMarkdownIngestion:
+    def test_fenced_code_blocks_ignore_hash_headings_and_sections(
+        self, tmp_path: Path
+    ) -> None:
+        md_content = (
+            "# ORION\n\nIntro overview text.\n\n"
+            "## Examples\n\n"
+            "```bash\n"
+            "# Ingest a specification document and query sections\n"
+            "orion /ingest README.md\n"
+            "```\n\n"
+            "   ~~~markdown\n"
+            "# Tilde fence heading should not split\n"
+            "Section 99: Inside tilde fence\n"
+            "~~~\n\n"
+            "````text\n"
+            "## Nested longer fence heading\n"
+            "````\n\n"
+            "## How It Works\n\nGenerated outputs pass verification checks.\n"
+        )
+        md_file = tmp_path / "readme_sample.md"
+        md_file.write_text(md_content, encoding="utf-8")
+
+        chunks = ingest_document(md_file, document_id="doc-md-fence")
+        sections = [c.metadata.get("section_header") for c in chunks]
+
+        assert "ORION" in sections
+        assert "Examples" in sections
+        assert "How It Works" in sections
+        assert "Ingest a specification document and query sections" not in sections
+        assert "Tilde fence heading should not split" not in sections
+        assert "Nested longer fence heading" not in sections
+        assert not any("Section 99" in (s or "") for s in sections)
+
+        examples_chunks = [
+            c for c in chunks if c.metadata.get("section_header") == "Examples"
+        ]
+        assert len(examples_chunks) == 1
+        assert "# Ingest a specification document and query sections" in examples_chunks[0].content
+        assert "orion /ingest README.md" in examples_chunks[0].content
+
+    def test_inline_text_also_ignores_hash_inside_fences(self) -> None:
+        inline_md = (
+            "# Guide\n\nFirst note.\n\n"
+            "```bash\n# Comment inside inline snippet\necho ok\n```\n\n"
+            "# Second Real Heading\n\nReal body content.\n"
+        )
+        chunks = ingest_text(inline_md, document_id="doc-inline-fence")
+        sections = [c.metadata.get("section_header") for c in chunks]
+        assert "Comment inside inline snippet" not in sections
+        assert "Second Real Heading" in sections
+
+
+class TestFastRAGPruning:
+    @pytest.mark.asyncio
+    async def test_fast_rag_pruning_drops_noisy_chunks_and_tracks_provenance(self) -> None:
+        from adaptive_compiler.domain.rag_models import QueryPlan
+        from adaptive_compiler.rag.memory_store import (
+            InMemoryDocumentStore,
+            InMemoryRAGController,
+        )
+
+        store = InMemoryDocumentStore()
+        doc = (
+            "# What is ORION\n\nORION is an orchestration framework.\n\n"
+            "## Initialize Configuration\n\nRun orion init to save defaults.\n\n"
+            "## CLI Commands\n\n"
+            "| Command | Description |\n"
+            "|---|---|\n"
+            "| orion status | Show model |\n"
+            "| orion config | Show settings |\n\n"
+            "## How It Works\n\n"
+            "Verification: Generated outputs pass through tiered verification checks, "
+            "combining deterministic AST checks, citation verification, and optional critique.\n\n"
+            "## Why It Was Built\n\n"
+            "Selective replanning isolates execution failures and recomputes only the failed node "
+            "and its downstream dependents, preserving valid intermediate outputs across retry budgets.\n"
+        )
+        store.add_document("readme-1", "README.md", doc, doc_format="markdown")
+        controller = InMemoryRAGController(store)
+
+        plan = QueryPlan(
+            task_id="t-fast-prune",
+            retrieval_route=RetrievalRoute.SINGLE_RETRIEVAL,
+            sub_queries=[
+                "Compare how ORION handles verification vs. selective replanning",
+            ],
+            max_rounds=1,
+        )
+        res = await controller.retrieve(
+            plan,
+            prune=True,
+            max_injected_chunks=3,
+            relative_score_ratio=0.60,
+            max_context_words=700,
+            comparison_targets=["orion verification", "selective replanning"],
+        )
+
+        injected_sections = {c.metadata.get("section_header") for c in res.chunks}
+        assert len(res.retrieved_chunks) > len(res.chunks)
+        assert len(res.chunks) <= 3
+        assert "How It Works" in injected_sections
+        assert "Why It Was Built" in injected_sections
+        assert "CLI Commands" not in injected_sections
+        assert len(res.pruned_chunks) >= 1
+        assert all(
+            {"chunk_id", "section", "score", "reason"}.issubset(p.keys())
+            for p in res.pruned_chunks
+        )
+
+    @pytest.mark.asyncio
+    async def test_fast_rag_retains_dual_comparison_sections(self) -> None:
+        from adaptive_compiler.domain.rag_models import QueryPlan
+        from adaptive_compiler.rag.memory_store import (
+            InMemoryDocumentStore,
+            InMemoryRAGController,
+        )
+
+        store = InMemoryDocumentStore()
+        doc = (
+            "# Overview\n\nGeneric summary about architecture and modules.\n\n"
+            "## Section 9: Communication Protocol\n\n"
+            "Section 9 standardizes binary gRPC transport with strict deadline propagation "
+            "for communication between distributed nodes.\n\n"
+            "## Section 12: Logging\n\nStructured JSON telemetry logs.\n\n"
+            "## Section 15: Storage Layer\n\n"
+            "PostgreSQL vector store with HNSW indexing.\n"
+        )
+        store.add_document("spec-1", "spec.md", doc, doc_format="markdown")
+        controller = InMemoryRAGController(store)
+
+        plan = QueryPlan(
+            task_id="t-dual",
+            retrieval_route=RetrievalRoute.MULTI_QUERY,
+            sub_queries=["Compare Section 9 and Section 15", "Section 9", "Section 15"],
+            max_rounds=1,
+        )
+        res = await controller.retrieve(
+            plan,
+            prune=True,
+            max_injected_chunks=3,
+            relative_score_ratio=0.75,
+            max_context_words=700,
+            comparison_targets=["Section 9", "Section 15"],
+        )
+
+        injected_sections = {c.metadata.get("section_header") for c in res.chunks}
+        assert "Section 9: Communication Protocol" in injected_sections
+        assert "Section 15: Storage Layer" in injected_sections

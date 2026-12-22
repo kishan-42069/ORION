@@ -1,7 +1,7 @@
 """Thread-safe in-memory hybrid document store and RAG controller.
 
-Provides BM25 + exact section/heading matching for uploaded Documents tab items
-when no external PostgreSQL/pgvector instance is attached.
+Provides BM25 + exact section/heading matching, relative-score pruning, and
+retrieved-vs-injected tracking for uploaded/ingested documents.
 """
 
 from __future__ import annotations
@@ -29,14 +29,46 @@ _SECTION_REF_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Filter conversational / meta-query framing words so BM25 ranks domain terms accurately.
+_QUERY_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "a", "about", "according", "an", "and", "are", "as", "at", "attached",
+        "be", "between", "by", "compare", "comparing", "comparison", "contrast",
+        "describe", "did", "difference", "distinguish", "do", "doc", "docs",
+        "document", "documents", "does", "explain", "file", "files", "for",
+        "from", "handle", "handles", "how", "in", "ingested", "into", "is",
+        "it", "its", "me", "of", "on", "or", "paper", "report", "spec",
+        "specification", "tell", "that", "the", "their", "these", "this",
+        "those", "to", "uploaded", "use", "using", "versus", "vs", "was",
+        "were", "what", "when", "where", "which", "who", "why", "with",
+    }
+)
+
 
 def _tokens(text: str) -> list[str]:
     return _WORD_RE.findall(text.lower())
 
 
+def content_tokens(text: str, *, preserve_section_terms: bool = False) -> list[str]:
+    """Return meaningful non-stopword query/claim tokens."""
+    raw = _tokens(text)
+    filtered = [
+        t
+        for t in raw
+        if t not in _QUERY_STOPWORDS
+        or (preserve_section_terms and t in {"section", "chapter", "appendix", "part"})
+    ]
+    if filtered:
+        return filtered
+    return [t for t in raw if len(t) >= 2] or raw
+
+
 def extract_section_refs(text: str) -> list[str]:
     """Return normalized section references like 'section 9', 'section 15'."""
-    return [f"{m.group(1).lower()} {m.group(2).lower()}" for m in _SECTION_REF_RE.finditer(text)]
+    return [
+        f"{m.group(1).lower()} {m.group(2).lower()}"
+        for m in _SECTION_REF_RE.finditer(text)
+    ]
 
 
 class InMemoryDocumentStore:
@@ -144,7 +176,9 @@ class InMemoryDocumentStore:
         chunks = raw.get("chunks", [])
         with self._lock:
             self._documents = {
-                d["document_id"]: d for d in docs if isinstance(d, dict) and "document_id" in d
+                d["document_id"]: d
+                for d in docs
+                if isinstance(d, dict) and "document_id" in d
             }
             self._chunks = {}
             for item in chunks:
@@ -196,11 +230,14 @@ class InMemoryDocumentStore:
             return []
 
         section_refs = extract_section_refs(query)
-        q_tokens = _tokens(query)
+        q_tokens = content_tokens(query, preserve_section_terms=bool(section_refs))
         if not q_tokens and not section_refs:
             return []
 
-        doc_tokens = [_tokens(f"{c.metadata.get('section_header', '')} {c.content}") for c in candidates]
+        doc_tokens = [
+            _tokens(f"{c.metadata.get('section_header', '')} {c.content}")
+            for c in candidates
+        ]
         n_docs = len(candidates)
         avg_dl = sum(len(t) for t in doc_tokens) / max(1, n_docs)
 
@@ -260,6 +297,110 @@ def get_document_store() -> InMemoryDocumentStore:
     return _GLOBAL_STORE
 
 
+def _chunk_matches_target(chunk: EvidenceChunk, target: str) -> int:
+    """Count distinct non-stopword target tokens matched in a chunk (or section exact match)."""
+    header = str(chunk.metadata.get("section_header", "")).lower()
+    full = f"{header}\n{chunk.content.lower()}"
+    norm_target = target.strip().lower()
+    if norm_target in header or norm_target in full:
+        return 10 + len(norm_target.split())
+    toks = set(content_tokens(target, preserve_section_terms=True))
+    chunk_toks = set(_tokens(full))
+    return len(toks & chunk_toks)
+
+
+def _prune_chunks_for_fast_rag(
+    chunks: list[EvidenceChunk],
+    *,
+    requested_refs: list[str],
+    comparison_targets: list[str],
+    min_score: float,
+    relative_score_ratio: float,
+    max_chunks: int,
+    max_context_words: int,
+) -> tuple[list[EvidenceChunk], list[dict[str, Any]]]:
+    """Select high-signal chunks within relative threshold and token budget while
+    preserving chunks required for multi-section or comparative targets."""
+    if not chunks:
+        return [], []
+
+    top_score = chunks[0].lexical_score or 0.0
+    cutoff = max(min_score, top_score * relative_score_ratio)
+
+    # Protect best matching chunk per explicit section ref and per comparison target.
+    protected_ids: set[str] = set()
+    for ref in dict.fromkeys(requested_refs):
+        best = next(
+            (
+                c
+                for c in chunks
+                if ref in str(c.metadata.get("section_header", "")).lower()
+                or ref in c.content.lower()
+            ),
+            None,
+        )
+        if best is not None and (best.lexical_score or 0.0) >= min_score:
+            protected_ids.add(best.chunk_id)
+
+    for target in dict.fromkeys(comparison_targets):
+        best_target = max(
+            chunks,
+            key=lambda c: (_chunk_matches_target(c, target), c.lexical_score or 0.0),
+        )
+        if _chunk_matches_target(best_target, target) > 0 and (
+            best_target.lexical_score or 0.0
+        ) >= min_score:
+            protected_ids.add(best_target.chunk_id)
+
+    effective_cap = max(max_chunks, len(protected_ids))
+    selected: list[EvidenceChunk] = []
+    pruned: list[dict[str, Any]] = []
+    words_used = 0
+
+    for chunk in chunks:
+        score = chunk.lexical_score or 0.0
+        c_words = len(chunk.content.split())
+        is_protected = chunk.chunk_id in protected_ids
+
+        if not is_protected and score < cutoff:
+            pruned.append(
+                {
+                    "chunk_id": chunk.chunk_id[:12],
+                    "section": chunk.metadata.get("section_header", ""),
+                    "score": round(score, 3),
+                    "reason": "below_relative_threshold",
+                }
+            )
+            continue
+
+        if len(selected) >= effective_cap and not is_protected:
+            pruned.append(
+                {
+                    "chunk_id": chunk.chunk_id[:12],
+                    "section": chunk.metadata.get("section_header", ""),
+                    "score": round(score, 3),
+                    "reason": "max_chunks_cap",
+                }
+            )
+            continue
+
+        if selected and not is_protected and (words_used + c_words) > max_context_words:
+            pruned.append(
+                {
+                    "chunk_id": chunk.chunk_id[:12],
+                    "section": chunk.metadata.get("section_header", ""),
+                    "score": round(score, 3),
+                    "reason": "token_budget_exceeded",
+                }
+            )
+            continue
+
+        selected.append(chunk)
+        words_used += c_words
+
+    return selected, pruned
+
+
 class InMemoryRAGController:
     """Adaptive RAG controller backed by InMemoryDocumentStore."""
 
@@ -275,6 +416,12 @@ class InMemoryRAGController:
         self,
         plan: QueryPlan,
         tokens_used: int = 0,
+        *,
+        prune: bool = False,
+        relative_score_ratio: float = 0.60,
+        max_injected_chunks: int = 3,
+        max_context_words: int = 700,
+        comparison_targets: list[str] | None = None,
     ) -> RetrievalResult:
         del tokens_used
         if plan.retrieval_route == RetrievalRoute.NO_RETRIEVAL:
@@ -302,33 +449,47 @@ class InMemoryRAGController:
                 if prev is None or (chunk.lexical_score or 0.0) > (prev.lexical_score or 0.0):
                     collected[chunk.chunk_id] = chunk
 
-        chunks = sorted(
+        retrieved_all = sorted(
             collected.values(),
             key=lambda c: c.lexical_score or 0.0,
             reverse=True,
         )
 
-        # For multi-section comparisons (e.g. "Section 9 and Section 15"), ensure requested
-        # sections actually matched when present in the queries.
         requested_refs: list[str] = []
         for q in queries:
             requested_refs.extend(extract_section_refs(q))
+
+        if prune and retrieved_all:
+            injected, pruned = _prune_chunks_for_fast_rag(
+                retrieved_all,
+                requested_refs=requested_refs,
+                comparison_targets=comparison_targets or [],
+                min_score=self._min_score,
+                relative_score_ratio=relative_score_ratio,
+                max_chunks=max_injected_chunks,
+                max_context_words=max_context_words,
+            )
+        else:
+            injected = retrieved_all
+            pruned = []
+
         missing_refs: list[str] = []
         for ref in dict.fromkeys(requested_refs):
             if not any(
                 ref in str(c.metadata.get("section_header", "")).lower()
                 or ref in c.content.lower()
-                for c in chunks
+                for c in injected
             ):
                 missing_refs.append(ref)
 
-        if not chunks:
+        if not injected:
             state = SufficiencyState.INSUFFICIENT
             coverage = 0.0
             stop_reason = "no_matching_chunks"
         elif missing_refs:
-            # Keep matching chunks for partial context or mark insufficient if all missing.
-            coverage = max(0.2, 1.0 - (len(missing_refs) / max(1, len(set(requested_refs)))))
+            coverage = max(
+                0.2, 1.0 - (len(missing_refs) / max(1, len(set(requested_refs))))
+            )
             state = (
                 SufficiencyState.INSUFFICIENT
                 if len(missing_refs) == len(set(requested_refs))
@@ -341,7 +502,7 @@ class InMemoryRAGController:
             stop_reason = "sufficient"
 
         return RetrievalResult(
-            chunks=chunks,
+            chunks=injected,
             assessment=EvidenceAssessment(
                 state=state,
                 confidence_score=coverage,
@@ -350,4 +511,6 @@ class InMemoryRAGController:
             rounds_taken=1,
             stop_reason=stop_reason,
             total_queries_issued=len(queries),
+            retrieved_chunks=retrieved_all,
+            pruned_chunks=pruned,
         )

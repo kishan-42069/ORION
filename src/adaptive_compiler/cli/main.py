@@ -104,7 +104,7 @@ def cmd_init(
     if not yes and model is None and sys.stdin.isatty():
         model = typer.prompt("Default model", default=cfg.model_name)
     if not yes and timeout is None and sys.stdin.isatty():
-        timeout = float(typer.prompt("Default timeout (seconds)", default=str(cfg.timeout_seconds)))
+        timeout = typer.prompt("Default timeout (seconds)", default=cfg.timeout_seconds, type=float)
 
     updates: dict[str, Any] = {}
     if model is not None:

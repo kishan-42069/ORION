@@ -65,7 +65,7 @@ _FRESHNESS_PATTERN = re.compile(
 )
 
 _DOC_SECTION_PATTERN = re.compile(
-    r"\b(section\s+[a-z0-9]+|chapter\s+[a-z0-9]+|appendix\s+[a-z0-9]+|uploaded\s+documents?|the\s+(document|spec|specification|pdf|file|report|paper)|according\s+to\s+the\s+(doc|document|spec|pdf|file))\b",
+    r"\b(section\s+[a-z0-9]+|chapter\s+[a-z0-9]+|appendix\s+[a-z0-9]+|(?:the\s+)?(?:ingested|uploaded|attached)\s+(?:doc|document|documents|spec|specification|pdf|file|files|report|paper)|the\s+(?:document|spec|specification|pdf|file|report|paper)|according\s+to\s+(?:the\s+)?(?:ingested\s+|uploaded\s+|attached\s+)?(?:doc|document|documents|spec|pdf|file))\b",
     re.IGNORECASE,
 )
 

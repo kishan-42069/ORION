@@ -1,7 +1,7 @@
 """PROFILE node executor.
 
-Re-profiles the task using the TaskProfiler and writes the updated profile
-to the execution context. Primarily used at the start of adaptive workflows.
+Reuses the pre-computed TaskProfile when profiling the same root task to avoid
+redundant LLM classifier calls, and re-runs TaskProfiler only for distinct sub-tasks.
 """
 
 from __future__ import annotations
@@ -16,12 +16,17 @@ async def execute_profile(
     context: ExecutionContext,
     services: ExecutorServices,
 ) -> NodeResult:
-    """Run the task profiler and store the resulting TaskProfile."""
+    """Emit the TaskProfile for this task or re-profile a distinct sub-task."""
     if services.profiler is None:
         raise RuntimeError("TaskProfiler is required for PROFILE nodes.")
 
-    raw_task = node.input_payload.get("task", context.profile.raw_task)
-    profile = await services.profiler.profile(raw_task=raw_task)
+    raw_task = str(node.input_payload.get("task", context.profile.raw_task))
+    force = bool(node.input_payload.get("force_reprofile", False))
+
+    if not force and raw_task == context.profile.raw_task:
+        profile = context.profile
+    else:
+        profile = await services.profiler.profile(raw_task=raw_task)
 
     return NodeResult(
         output={

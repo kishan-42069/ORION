@@ -72,6 +72,7 @@ class NodeTraceSchema(BaseModel):
     status: str
     prompt_tokens: int
     completion_tokens: int
+    total_tokens: int = 0
     duration_seconds: float
     error: str | None
     details: dict[str, Any] = Field(default_factory=dict)
@@ -79,6 +80,8 @@ class NodeTraceSchema(BaseModel):
 
 class TaskTraceResponse(BaseModel):
     task_id: str
+    total_prompt_tokens: int = 0
+    total_completion_tokens: int = 0
     total_tokens: int
     total_llm_calls: int
     total_duration_seconds: float
@@ -261,6 +264,14 @@ async def get_task_trace(task_id: str) -> TaskTraceResponse:
             status=nr.status.value if hasattr(nr.status, "value") else str(nr.status),
             prompt_tokens=nr.token_usage.get("prompt", 0) if isinstance(nr.token_usage, dict) else 0,
             completion_tokens=nr.token_usage.get("completion", 0) if isinstance(nr.token_usage, dict) else 0,
+            total_tokens=(
+                nr.token_usage.get(
+                    "total",
+                    nr.token_usage.get("prompt", 0) + nr.token_usage.get("completion", 0),
+                )
+                if isinstance(nr.token_usage, dict)
+                else 0
+            ),
             duration_seconds=nr.duration_seconds or 0.0,
             error=nr.error,
             details=nr.details,
@@ -270,6 +281,8 @@ async def get_task_trace(task_id: str) -> TaskTraceResponse:
 
     return TaskTraceResponse(
         task_id=task_id,
+        total_prompt_tokens=trace.total_prompt_tokens,
+        total_completion_tokens=trace.total_completion_tokens,
         total_tokens=trace.total_tokens,
         total_llm_calls=trace.total_llm_calls,
         total_duration_seconds=trace.total_duration_seconds,

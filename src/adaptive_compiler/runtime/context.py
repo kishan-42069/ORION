@@ -97,12 +97,23 @@ class ExecutionContext:
     # Token telemetry
     # ------------------------------------------------------------------
 
-    def add_tokens(self, prompt: int, completion: int) -> None:
+    def add_tokens(
+        self,
+        prompt: int,
+        completion: int,
+        total: int | None = None,
+    ) -> None:
         """Thread-safely accumulate token usage from one LLM call."""
         with self._lock:
             self._token_ledger["prompt"] += prompt
             self._token_ledger["completion"] += completion
-            self._token_ledger["total"] += prompt + completion
+            if prompt == 0 and completion == 0 and total is not None:
+                self._token_ledger["total"] += max(total, 0)
+            else:
+                split_sum = prompt + completion
+                self._token_ledger["total"] += (
+                    max(total, split_sum) if total is not None else split_sum
+                )
             self._llm_call_count += 1
 
     @property
@@ -182,6 +193,8 @@ class ExecutionContext:
                 profile=self.profile,
                 graph_snapshot=graph_snapshot,
                 node_records=list(self._node_records),
+                total_prompt_tokens=self._token_ledger["prompt"],
+                total_completion_tokens=self._token_ledger["completion"],
                 total_tokens=self._token_ledger["total"],
                 total_llm_calls=self._llm_call_count,
                 total_retrieval_rounds=self._retrieval_round_count,

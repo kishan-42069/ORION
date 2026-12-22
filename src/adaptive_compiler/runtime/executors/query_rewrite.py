@@ -2,15 +2,41 @@
 
 Rewrites or contextualizes the raw task into retrieval-optimised sub-queries.
 For document/section lookups (`contextualize_only=True`), isolates the current
-query deterministically without letting unrelated chat history pollute retrieval.
+query deterministically and extracts section/comparative targets.
 """
 
 from __future__ import annotations
 
+import re
+
 from adaptive_compiler.domain.models import ExecutionNode
-from adaptive_compiler.rag.memory_store import extract_section_refs
+from adaptive_compiler.rag.memory_store import content_tokens, extract_section_refs
 from adaptive_compiler.runtime.context import ExecutionContext
 from adaptive_compiler.runtime.executors.base import ExecutorServices, NodeResult
+
+_COMPARE_PATTERNS = (
+    re.compile(r"\bcompare\s+(.+?)\s+(?:vs\.?|versus|and|with)\s+([^?.!]+)", re.IGNORECASE),
+    re.compile(r"\bdifference\s+between\s+(.+?)\s+and\s+([^?.!]+)", re.IGNORECASE),
+    re.compile(r"\b([a-zA-Z0-9_\-\s]{2,40}?)\s+(?:vs\.?|versus)\s+([^?.!]+)", re.IGNORECASE),
+)
+
+
+def extract_comparison_targets(query: str) -> list[str]:
+    """Extract distinct comparative target phrases (e.g. 'verification', 'selective replanning')."""
+    match = None
+    for pat in _COMPARE_PATTERNS:
+        match = pat.search(query)
+        if match is not None:
+            break
+    if match is None:
+        return []
+    raw_a, raw_b = match.group(1), match.group(2)
+    targets: list[str] = []
+    for raw in (raw_a, raw_b):
+        toks = content_tokens(raw, preserve_section_terms=True)
+        if toks:
+            targets.append(" ".join(toks))
+    return list(dict.fromkeys(targets))
 
 
 async def execute_query_rewrite(
@@ -22,23 +48,28 @@ async def execute_query_rewrite(
     raw_query = str(node.input_payload.get("query", context.profile.raw_task)).strip()
 
     if node.input_payload.get("contextualize_only"):
-        section_refs = extract_section_refs(raw_query)
+        section_refs = list(dict.fromkeys(extract_section_refs(raw_query)))
+        comparison_targets = extract_comparison_targets(raw_query)
+
         sub_queries = [raw_query]
-        # When comparing multiple sections (e.g. "Section 9 and Section 15"), add
-        # targeted per-section sub-queries so hybrid retrieval hits both cleanly.
-        for ref in dict.fromkeys(section_refs):
+        for ref in section_refs:
             sub_queries.append(ref)
+        for target in comparison_targets:
+            if target not in sub_queries:
+                sub_queries.append(target)
 
         return NodeResult(
             output={
                 "rewritten_query": raw_query,
                 "original_query": raw_query,
                 "sub_queries": sub_queries,
-                "section_refs": list(dict.fromkeys(section_refs)),
+                "section_refs": section_refs,
+                "comparison_targets": comparison_targets,
             },
             trace_details={
                 "isolated_query": raw_query,
-                "section_refs": list(dict.fromkeys(section_refs)),
+                "section_refs": section_refs,
+                "comparison_targets": comparison_targets,
             },
         )
 

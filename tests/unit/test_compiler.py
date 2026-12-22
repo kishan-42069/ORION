@@ -316,3 +316,14 @@ class TestReasoningCompilerRouting:
             NodeType.VERIFY,
             NodeType.SYNTHESIZE,
         }
+
+    def test_hybrid_decomposed_respects_high_timeout_budget(self) -> None:
+        profile = _make_profile(
+            TaskType.MULTI_HOP,
+            complexity=0.8,
+            retrieval_need=RetrievalNeed.MANDATORY,
+            timeout_seconds=180.0,
+        )
+        dag = _route(profile)
+        for node in dag.all_nodes():
+            assert node.budget.timeout_seconds == 180.0

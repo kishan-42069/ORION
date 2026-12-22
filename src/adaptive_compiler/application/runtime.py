@@ -339,15 +339,21 @@ class OrionRuntime:
         outputs: dict[str, Any] = {}
         try:
             async with async_trace_phase("orion.task.execute", task_id=task_id):
+                base_timeout = max(
+                    budget.timeout_seconds,
+                    profile.budget_allocation.timeout_seconds,
+                )
+                global_timeout = (
+                    base_timeout * max(1, min(4, len(dag.nodes)))
+                    if workers == 1 and len(dag.nodes) > 2
+                    else base_timeout
+                )
                 engine = AsyncExecutionEngine(
                     dag=dag,
                     context=context,
                     services=services,
                     max_workers=workers,
-                    global_timeout_seconds=max(
-                        budget.timeout_seconds,
-                        profile.budget_allocation.timeout_seconds,
-                    ),
+                    global_timeout_seconds=global_timeout,
                 )
                 trace = await engine.run()
 
@@ -449,6 +455,11 @@ class OrionRuntime:
                         else str(nr.status),
                         "prompt_tokens": nr.token_usage.get("prompt", 0),
                         "completion_tokens": nr.token_usage.get("completion", 0),
+                        "total_tokens": nr.token_usage.get(
+                            "total",
+                            nr.token_usage.get("prompt", 0)
+                            + nr.token_usage.get("completion", 0),
+                        ),
                         "duration_seconds": nr.duration_seconds or 0.0,
                         "error": nr.error,
                         "details": nr.details,
@@ -468,6 +479,8 @@ class OrionRuntime:
                 or result.profile.retrieval_need.value.upper()
             ),
             dag_node_count=result.dag_node_count,
+            total_prompt_tokens=result.trace.total_prompt_tokens if result.trace else 0,
+            total_completion_tokens=result.trace.total_completion_tokens if result.trace else 0,
             total_tokens=result.trace.total_tokens if result.trace else 0,
             total_llm_calls=result.trace.total_llm_calls if result.trace else 0,
             total_duration_seconds=duration,

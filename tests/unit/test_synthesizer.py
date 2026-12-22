@@ -590,8 +590,9 @@ class TestSynthesizeExecutor:
         assert len(result.output["citations"]) == 1
         assert result.output["citations"][0]["chunk_id"] == "c1"
         assert result.output["invalid_citations"] == []
-        assert result.prompt_tokens == 45
-        assert result.completion_tokens == 0
+        assert result.prompt_tokens == 30
+        assert result.completion_tokens == 12
+        assert result.total_tokens == 45
 
     @pytest.mark.asyncio
     async def test_execute_synthesize_reads_sufficiency_state(self) -> None:
@@ -695,3 +696,111 @@ class TestSynthesizeExecutor:
         assert "I couldn't find information about Section 9, Section 15 in the uploaded documents." == result.answer
         assert result.tokens_used == 0
         cast(AsyncMock, llm.complete).assert_not_awaited()
+
+
+    @pytest.mark.asyncio
+    async def test_execute_synthesize_fallback_when_provider_omits_split_tokens(self) -> None:
+        profile = _profile()
+        ctx = ExecutionContext(task_id="t-fallback", profile=profile)
+        c1 = _chunk("c1", "Machine learning finds patterns in data.")
+        ctx.add_evidence([c1])
+
+        llm = MagicMock(spec=LLMGateway)
+        llm.complete = AsyncMock(
+            return_value=LLMResponse(
+                content="ML finds patterns [Doc1].",
+                model="test-model",
+                prompt_tokens=0,
+                completion_tokens=0,
+                total_tokens=45,
+            )
+        )
+        services = MagicMock(spec=ExecutorServices)
+        services.gateway = llm
+
+        node = ExecutionNode(
+            node_id="synth-node",
+            node_type=NodeType.SYNTHESIZE,
+            dependencies=set(),
+            budget=BUDGET,
+        )
+
+        result = await execute_synthesize(node, ctx, services)
+        assert result.prompt_tokens == 0
+        assert result.completion_tokens == 0
+        assert result.total_tokens == 45
+
+
+class TestSynthesisGroundingAndComparativeTable:
+    @pytest.mark.asyncio
+    async def test_comparative_query_adds_table_instruction_single_llm_call(self) -> None:
+        chunks = [
+            _chunk("c1", "Verification runs tiered checks on generated outputs with AST validation."),
+            _chunk("c2", "Selective replanning recomputes only failed nodes and downstream dependents."),
+        ]
+        llm = MagicMock(spec=LLMGateway)
+        llm.complete = AsyncMock(
+            return_value=LLMResponse(
+                content=(
+                    "| Aspect | Verification | Selective Replanning | Citation |\n"
+                    "|---|---|---|---|\n"
+                    "| Scope | Generated outputs via tiered checks and AST validation | Failed node and downstream dependents | [Doc1], [Doc2] |"
+                ),
+                model="test-model",
+                prompt_tokens=180,
+                completion_tokens=55,
+                total_tokens=235,
+            )
+        )
+        profile = _profile(raw_task="Compare verification vs. selective replanning")
+
+        result = await synthesize(
+            query="Compare verification vs. selective replanning",
+            chunks=chunks,
+            profile=profile,
+            llm=llm,
+            strict_grounding=True,
+        )
+
+        assert cast(AsyncMock, llm.complete).await_count == 1
+        sent_prompt = cast(AsyncMock, llm.complete).call_args[1]["messages"][0]["content"]
+        assert "| Aspect |" in sent_prompt
+        assert "pre-execution" in sent_prompt
+        assert result.prompt_tokens == 180
+        assert result.completion_tokens == 55
+        assert result.tokens_used == 235
+        assert result.citation_warnings == []
+
+    @pytest.mark.asyncio
+    async def test_synthesize_captures_citation_warnings_without_extra_llm_call(self) -> None:
+        chunks = [
+            _chunk("c1", "Verification evaluates generated outputs with AST checks."),
+            _chunk("c2", "Selective replanning recomputes downstream dependents and preserves intermediate outputs."),
+        ]
+        llm = MagicMock(spec=LLMGateway)
+        llm.complete = AsyncMock(
+            return_value=LLMResponse(
+                content=(
+                    '- Recomputes downstream dependents with "made up bogus quote string" [Doc1].\n\n'
+                    "Conclusion: Grounded in Docs 1 & 2."
+                ),
+                model="test-model",
+                prompt_tokens=120,
+                completion_tokens=45,
+                total_tokens=165,
+            )
+        )
+        profile = _profile(raw_task="Compare verification vs. selective replanning")
+
+        result = await synthesize(
+            query="Compare verification vs. selective replanning",
+            chunks=chunks,
+            profile=profile,
+            llm=llm,
+            strict_grounding=True,
+        )
+
+        assert cast(AsyncMock, llm.complete).await_count == 1
+        assert result.prompt_tokens == 120
+        assert result.completion_tokens == 45
+        assert len(result.citation_warnings) >= 2

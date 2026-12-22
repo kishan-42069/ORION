@@ -27,6 +27,7 @@ class NodeResult:
     output: dict[str, Any]
     prompt_tokens: int = 0
     completion_tokens: int = 0
+    total_tokens: int | None = None
     trace_details: dict[str, Any] = field(default_factory=dict)
 
 

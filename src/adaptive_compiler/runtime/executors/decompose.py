@@ -29,19 +29,26 @@ async def execute_decompose(
     services: ExecutorServices,
 ) -> NodeResult:
     """LLM-driven task decomposition into parallel sub-tasks."""
-    raw_task = node.input_payload.get("task", context.profile.raw_task)
-    cfg = LLMConfig(temperature=0.3, max_tokens=512, num_ctx=compute_node_num_ctx(NodeType.DECOMPOSE))
-
-    result: _DecomposeOutput = await services.gateway.complete_structured(
-        messages=[
-            {"role": "system", "content": _DECOMPOSE_SYSTEM},
-            {"role": "user", "content": f"Task: {raw_task}"},
-        ],
-        schema=_DecomposeOutput,
-        config=cfg,
+    raw_task = str(node.input_payload.get("task", context.profile.raw_task))
+    cfg = LLMConfig(
+        temperature=0.3,
+        max_tokens=512,
+        timeout=node.budget.timeout_seconds,
+        num_ctx=compute_node_num_ctx(NodeType.DECOMPOSE),
     )
 
-    sub_tasks = result.sub_tasks if result.sub_tasks else [raw_task]
+    try:
+        result: _DecomposeOutput = await services.gateway.complete_structured(
+            messages=[
+                {"role": "system", "content": _DECOMPOSE_SYSTEM},
+                {"role": "user", "content": f"Task: {raw_task}"},
+            ],
+            schema=_DecomposeOutput,
+            config=cfg,
+        )
+        sub_tasks = result.sub_tasks if result.sub_tasks else [raw_task]
+    except ValueError:
+        sub_tasks = [raw_task]
 
     return NodeResult(
         output={"sub_tasks": sub_tasks, "count": len(sub_tasks)},
