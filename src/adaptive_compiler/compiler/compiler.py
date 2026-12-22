@@ -10,6 +10,7 @@ from adaptive_compiler.compiler.strategies import (
     build_adaptive_rag_path,
     build_direct_path,
     build_hybrid_decomposed_path,
+    build_rag_fast_path,
     build_reasoning_chain_path,
     build_reasoning_fast_path,
 )
@@ -56,6 +57,10 @@ def _route(profile: TaskProfile) -> DAG:
     # Multi-hop or tool-assisted tasks requiring parallel reasoning + retrieval branches.
     if task_type in (TaskType.MULTI_HOP, TaskType.TOOL_ASSISTED):
         return build_hybrid_decomposed_path(profile)
+
+    # Strategy 3a — Streamlined 4-node RAG Path (document/section queries)
+    if profile.metadata.get("route") == "RAG_FAST":
+        return build_rag_fast_path(profile)
 
     # Strategy 3 — Adaptive RAG Path
     # Knowledge-intensive queries or freshness-sensitive lookups.

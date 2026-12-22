@@ -62,7 +62,7 @@ class ExecutionNode(BaseModel):
     duration_seconds: float | None = None
     token_usage: dict[str, int] = Field(default_factory=dict)
 
-    def transition(self, new_status: NodeStatus) -> "ExecutionNode":
+    def transition(self, new_status: NodeStatus) -> ExecutionNode:
         """Return a new node with the updated status after validating the transition."""
         allowed = _VALID_TRANSITIONS[self.status]
         if new_status not in allowed:
@@ -82,6 +82,7 @@ class NodeRecord(BaseModel):
     duration_seconds: float | None = None
     token_usage: dict[str, int] = Field(default_factory=dict)
     error: str | None = None
+    details: dict[str, Any] = Field(default_factory=dict)
 
 
 class ExecutionGraphModel(BaseModel):

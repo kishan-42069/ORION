@@ -49,6 +49,7 @@ export interface NodeTrace {
   completion_tokens: number
   duration_seconds: number
   error: string | null
+  details?: Record<string, unknown>
 }
 
 export interface TaskTrace {

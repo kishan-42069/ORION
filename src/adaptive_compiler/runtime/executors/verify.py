@@ -31,6 +31,40 @@ async def execute_verify(
     query = context.profile.raw_task
     chunks: list[EvidenceChunk] = list(context.evidence)
 
+    # Fast deterministic Relevance Gate for RAG_FAST (0 LLM calls)
+    if node.input_payload.get("relevance_gate"):
+        missing_aspects: list[str] = []
+        assessment_state = "sufficient"
+        for payload in context.all_outputs().values():
+            if isinstance(payload, dict):
+                if isinstance(payload.get("missing_aspects"), list):
+                    missing_aspects = [str(m) for m in payload["missing_aspects"]]
+                if isinstance(payload.get("assessment_state"), str):
+                    assessment_state = payload["assessment_state"]
+
+        has_relevant = len(chunks) > 0 and assessment_state != "insufficient"
+        issues: list[str] = []
+        if not chunks:
+            issues.append("No relevant chunks retrieved from uploaded documents.")
+        elif missing_aspects:
+            issues.append(f"Missing requested sections: {', '.join(missing_aspects)}")
+
+        return NodeResult(
+            output={
+                "passed": has_relevant,
+                "relevance_passed": has_relevant,
+                "missing_aspects": missing_aspects,
+                "failure_summary": "; ".join(issues),
+                "tier1_passed": has_relevant,
+                "tier1_issues": issues,
+            },
+            trace_details={
+                "relevance_passed": has_relevant,
+                "chunk_count": len(chunks),
+                "missing": missing_aspects,
+            },
+        )
+
     # Fast deterministic path for REASONING_FAST (0 LLM calls unless verification fails)
     if node.input_payload.get("deterministic_only"):
         tier1 = run_tier1(answer_text)

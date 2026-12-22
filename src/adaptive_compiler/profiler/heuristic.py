@@ -64,6 +64,11 @@ _FRESHNESS_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+_DOC_SECTION_PATTERN = re.compile(
+    r"\b(section\s+[a-z0-9]+|chapter\s+[a-z0-9]+|appendix\s+[a-z0-9]+|uploaded\s+documents?|the\s+(document|spec|specification|pdf|file|report|paper)|according\s+to\s+the\s+(doc|document|spec|pdf|file))\b",
+    re.IGNORECASE,
+)
+
 _MULTIHOP_PATTERN = re.compile(
     r"\b(compare\b.*\b(with|to|and)\b|difference\s+between|both\b.*\band\b.*\?|which\s+is\s+(better|faster|larger)\b.*\band\s+why)\b",
     re.IGNORECASE,
@@ -181,9 +186,13 @@ def apply_heuristics(
             reasons=reasons,
         )
 
-    # 7. Explicit Document Attachments with queries
-    if has_attachments:
-        reasons.append("Task includes explicit document attachments")
+    # 7. Explicit Document Attachments or Document/Section Lookups -> Streamlined 4-node RAG_FAST
+    if has_attachments or _DOC_SECTION_PATTERN.search(text):
+        reasons.append(
+            "Task targets document sections or attached documents"
+            if _DOC_SECTION_PATTERN.search(text)
+            else "Task includes explicit document attachments"
+        )
         return HeuristicResult(
             matched=True,
             task_type=TaskType.KNOWLEDGE_RETRIEVAL,
@@ -191,6 +200,7 @@ def apply_heuristics(
             uncertainty_score=0.3,
             knowledge_freshness_needed=freshness_needed,
             retrieval_need=RetrievalNeed.MANDATORY,
+            route="RAG_FAST",
             reasons=reasons,
         )
 

@@ -256,25 +256,60 @@ def ingest_document(
     return chunks
 
 
+_STRUCTURAL_HEADER_RE = re.compile(
+    r"^(?:#{1,4}\s+(.+)|(?:Section|Chapter|Appendix|Part)\s+[A-Za-z0-9\.]+(?:\s*[:\-—]\s*.+|\s+.+)?)$",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def _split_inline_sections(text: str) -> list[tuple[str, str, int]]:
+    """Split inline text on Markdown headings or Section/Chapter headings."""
+    matches = list(_STRUCTURAL_HEADER_RE.finditer(text))
+    if not matches:
+        return [(text, "", 0)]
+
+    sections: list[tuple[str, str, int]] = []
+    preamble = text[: matches[0].start()].strip()
+    if preamble:
+        sections.append((preamble, "", 0))
+
+    for i, m in enumerate(matches):
+        raw_header = (m.group(1) or m.group(0)).strip()
+        # Keep the heading line in the body so keyword search matches both heading and content.
+        start = m.start()
+        end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
+        body = text[start:end].strip()
+        if body:
+            sections.append((body, raw_header, i))
+
+    return sections if sections else [(text, "", 0)]
+
+
 def ingest_text(
     text: str,
     document_id: str,
     source_name: str = "inline",
     cfg: ChunkConfig | None = None,
 ) -> list[EvidenceChunk]:
-    """Ingest a raw text string directly (no file I/O).
-
-    Useful for ingesting inline knowledge-base content without disk files.
-    """
+    """Ingest a raw text string directly with section-aware splitting."""
     cfg = cfg or ChunkConfig()
-    tokens = _tokenize(text)
+    sections = _split_inline_sections(text)
     chunks: list[EvidenceChunk] = []
+    global_index = 0
 
-    if len(tokens) <= cfg.chunk_size:
-        if len(tokens) >= cfg.min_chunk_size:
-            chunks.append(_make_chunk(text, document_id, source_name, "", 0, 0))
-    else:
-        for i, sub_text in enumerate(_sliding_chunks(tokens, cfg)):
-            chunks.append(_make_chunk(sub_text, document_id, source_name, "", 0, i))
+    for body, header, page in sections:
+        tokens = _tokenize(body)
+        if len(tokens) <= cfg.chunk_size:
+            if len(tokens) >= cfg.min_chunk_size:
+                chunks.append(
+                    _make_chunk(body, document_id, source_name, header, page, global_index)
+                )
+                global_index += 1
+        else:
+            for sub_text in _sliding_chunks(tokens, cfg):
+                chunks.append(
+                    _make_chunk(sub_text, document_id, source_name, header, page, global_index)
+                )
+                global_index += 1
 
     return chunks

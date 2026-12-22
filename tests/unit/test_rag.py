@@ -708,3 +708,65 @@ class TestRAGController:
         assert len(result.chunks) == 2
         chunk_ids = {c.chunk_id for c in result.chunks}
         assert chunk_ids == {"c1", "c2"}
+
+
+# ===========================================================================
+# 7. Section-Aware Inline Ingestion & In-Memory Hybrid Store Tests
+# ===========================================================================
+
+
+class TestSectionAwareMemoryRAG:
+    def test_ingest_text_splits_section_headers(self) -> None:
+        text = (
+            "Section 9: Authentication\n"
+            "Uses OAuth2 PKCE with Ed25519 JWT tokens.\n\n"
+            "Section 15: Storage Engine\n"
+            "Uses PostgreSQL 16 with pgvector HNSW indexing."
+        )
+        chunks = ingest_text(text, document_id="spec-1", source_name="spec.md")
+        assert len(chunks) == 2
+        assert "Section 9" in str(chunks[0].metadata.get("section_header"))
+        assert "Section 15" in str(chunks[1].metadata.get("section_header"))
+
+    @pytest.mark.asyncio
+    async def test_memory_store_section_lookup_and_missing_detection(self) -> None:
+        from adaptive_compiler.rag.memory_store import InMemoryDocumentStore, InMemoryRAGController
+
+        store = InMemoryDocumentStore()
+        store.add_document(
+            document_id="doc-spec",
+            title="Architecture Spec",
+            content=(
+                "Section 9: Cache Layer\nRedis cluster with LRU eviction.\n\n"
+                "Section 15: Queue Engine\nNATS JetStream persistent streams."
+            ),
+        )
+
+        hits = store.search("Compare Section 9 and Section 15")
+        assert len(hits) == 2
+        headers = {str(h.metadata.get("section_header")) for h in hits}
+        assert any("Section 9" in h for h in headers)
+        assert any("Section 15" in h for h in headers)
+
+        ctrl = InMemoryRAGController(store=store)
+        res_ok = await ctrl.retrieve(
+            QueryPlan(
+                task_id="t1",
+                retrieval_route=RetrievalRoute.MULTI_QUERY,
+                sub_queries=["Compare Section 9 and Section 15", "section 9", "section 15"],
+                max_rounds=1,
+            )
+        )
+        assert res_ok.assessment.state == SufficiencyState.SUFFICIENT
+        assert len(res_ok.chunks) == 2
+
+        res_missing = await ctrl.retrieve(
+            QueryPlan(
+                task_id="t2",
+                retrieval_route=RetrievalRoute.MULTI_QUERY,
+                sub_queries=["Explain Section 99", "section 99"],
+                max_rounds=1,
+            )
+        )
+        assert res_missing.assessment.state == SufficiencyState.INSUFFICIENT
+        assert "section 99" in res_missing.assessment.missing_information_queries

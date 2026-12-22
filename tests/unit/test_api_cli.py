@@ -389,3 +389,101 @@ class TestDirectInlineFastPathAPI:
                 assert trace["total_tokens"] < 300
                 assert [n["node_type"] for n in trace["nodes"]] == ["solve", "verify"]
                 mock_gw.complete.assert_awaited_once()
+
+
+class TestGroundedRAGPipelineAPI:
+    def test_empty_missing_document_refuses_without_hallucination(self) -> None:
+        import time
+        from unittest.mock import AsyncMock, MagicMock, patch
+        from fastapi.testclient import TestClient
+        from adaptive_compiler.api.server import AppSettings, create_app
+        from adaptive_compiler.rag.memory_store import get_document_store
+
+        get_document_store().clear()
+        app = create_app(AppSettings(model_name="ollama/rnj-1-16k:latest"))
+        with TestClient(app) as client:
+            mock_gw = MagicMock()
+            mock_gw.complete = AsyncMock()
+            mock_gw.complete_structured = AsyncMock()
+            with patch("adaptive_compiler.api.routes.get_gateway", return_value=mock_gw):
+                t0 = time.monotonic()
+                resp = client.post("/tasks", json={"query": "Compare Section 9 and Section 15"})
+                elapsed = time.monotonic() - t0
+                assert resp.status_code == 202
+                data = resp.json()
+                assert data["dag_node_count"] == 4
+                assert elapsed < 5.0
+
+                tid = data["task_id"]
+                res = client.get(f"/tasks/{tid}").json()
+                assert res["status"] == "completed"
+                assert "Section 9, Section 15" in res["final_answer"]
+                assert "couldn't find information" in res["final_answer"]
+                mock_gw.complete.assert_not_awaited()
+
+                trace = client.get(f"/tasks/{tid}/trace").json()
+                assert [n["node_type"] for n in trace["nodes"]] == [
+                    "query_rewrite",
+                    "retrieve",
+                    "verify",
+                    "synthesize",
+                ]
+
+    def test_grounded_document_section_comparison_retrieves_and_logs_chunks(self) -> None:
+        from unittest.mock import AsyncMock, MagicMock, patch
+        from fastapi.testclient import TestClient
+        from adaptive_compiler.api.server import AppSettings, create_app
+        from adaptive_compiler.rag.memory_store import get_document_store
+
+        store = get_document_store()
+        store.clear()
+        app = create_app(AppSettings(model_name="ollama/rnj-1-16k:latest"))
+        with TestClient(app) as client:
+            doc_resp = client.post(
+                "/documents",
+                json={
+                    "title": "System Spec v2",
+                    "format": "markdown",
+                    "content": (
+                        "Section 9: Transport Layer\n"
+                        "Uses gRPC over HTTP/2 with mTLS.\n\n"
+                        "Section 15: Vector Storage\n"
+                        "Uses PostgreSQL 16 with pgvector HNSW indexes."
+                    ),
+                },
+            )
+            assert doc_resp.status_code == 201
+            doc_id = doc_resp.json()["document_id"]
+            assert doc_resp.json()["chunk_count"] == 2
+
+            mock_gw = MagicMock()
+            mock_gw.complete = AsyncMock(
+                return_value=MagicMock(
+                    content="Section 9 uses gRPC over HTTP/2 with mTLS [Doc1], whereas Section 15 uses PostgreSQL 16 with pgvector HNSW indexes [Doc2].",
+                    prompt_tokens=110,
+                    completion_tokens=40,
+                    model="ollama/rnj-1-16k:latest",
+                    total_tokens=150,
+                )
+            )
+            mock_gw.complete_structured = AsyncMock()
+            with patch("adaptive_compiler.api.routes.get_gateway", return_value=mock_gw):
+                resp = client.post("/tasks", json={"query": "Compare Section 9 and Section 15"})
+                assert resp.status_code == 202
+                tid = resp.json()["task_id"]
+
+                res = client.get(f"/tasks/{tid}").json()
+                assert "gRPC over HTTP/2" in res["final_answer"]
+                assert "pgvector" in res["final_answer"]
+                assert len(res["citations"]) == 2
+
+                trace = client.get(f"/tasks/{tid}/trace").json()
+                assert trace["success"] is True
+                retrieve_node = next(n for n in trace["nodes"] if n["node_type"] == "retrieve")
+                logged_chunks = retrieve_node["details"].get("chunks", [])
+                assert len(logged_chunks) == 2
+                assert all("chunk_id" in c and "score" in c for c in logged_chunks)
+
+            del_resp = client.delete(f"/documents/{doc_id}")
+            assert del_resp.status_code == 204
+            assert not store.has_documents()

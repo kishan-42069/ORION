@@ -1,7 +1,7 @@
 """RETRIEVE node executor.
 
-Delegates to RAGController to execute the full adaptive retrieval loop.
-Accumulated evidence chunks are written to the ExecutionContext evidence store.
+Delegates to RAGController / InMemoryRAGController to execute retrieval.
+Logs exact retrieved chunk IDs, sections, and scores in trace_details.
 """
 
 from __future__ import annotations
@@ -18,18 +18,23 @@ async def execute_retrieve(
     context: ExecutionContext,
     services: ExecutorServices,
 ) -> NodeResult:
-    """Run the adaptive RAG retrieval loop and store evidence in context."""
+    """Run adaptive retrieval, store evidence in context, and log chunk scores."""
     if services.rag_controller is None:
         raise RuntimeError("RAGController is required for RETRIEVE nodes.")
 
-    # Prefer a rewritten query from an upstream QUERY_REWRITE node.
-    query = node.input_payload.get("query", context.profile.raw_task)
+    query = str(node.input_payload.get("query", context.profile.raw_task))
+    sub_queries: list[str] = [query]
+    section_refs: list[str] = []
 
-    # Check if an upstream QUERY_REWRITE node produced a rewritten query.
-    for _node_id, payload in context.all_outputs().items():
-        if isinstance(payload, dict) and "rewritten_query" in payload:
-            query = payload["rewritten_query"]
-            break
+    for payload in context.all_outputs().values():
+        if isinstance(payload, dict):
+            if "rewritten_query" in payload:
+                query = str(payload["rewritten_query"])
+                sub_queries = [query]
+            if isinstance(payload.get("sub_queries"), list) and payload["sub_queries"]:
+                sub_queries = [str(q) for q in payload["sub_queries"]]
+            if isinstance(payload.get("section_refs"), list):
+                section_refs = [str(r) for r in payload["section_refs"]]
 
     route_str = node.input_payload.get(
         "retrieval_route", RetrievalRoute.SINGLE_RETRIEVAL.value
@@ -42,7 +47,7 @@ async def execute_retrieve(
     plan = QueryPlan(
         task_id=context.task_id,
         retrieval_route=route,
-        sub_queries=[query],
+        sub_queries=sub_queries,
         max_rounds=context.profile.budget_allocation.max_retrieval_rounds,
     )
 
@@ -51,15 +56,32 @@ async def execute_retrieve(
         tokens_used=context.token_ledger.get("total", 0),
     )
 
-    # Accumulate evidence into the shared context store.
     context.add_evidence(result.chunks)
 
     chunk_dicts = [
         {
             "chunk_id": c.chunk_id,
             "document_id": c.document_id,
+            "section": c.metadata.get("section_header", ""),
+            "score": c.rerank_score if c.rerank_score is not None else c.lexical_score,
             "content": c.content,
             "rerank_score": c.rerank_score,
+        }
+        for c in result.chunks
+    ]
+
+    trace_chunks = [
+        {
+            "chunk_id": c.chunk_id[:12],
+            "section": c.metadata.get("section_header", ""),
+            "score": round(
+                float(
+                    c.lexical_score
+                    if c.lexical_score is not None
+                    else (c.rerank_score or 0.0)
+                ),
+                3,
+            ),
         }
         for c in result.chunks
     ]
@@ -68,7 +90,14 @@ async def execute_retrieve(
         output={
             "chunks": chunk_dicts,
             "assessment_state": result.assessment.state.value,
+            "missing_aspects": result.assessment.missing_information_queries,
+            "requested_sections": section_refs,
             "rounds_taken": result.rounds_taken,
             "stop_reason": result.stop_reason,
+        },
+        trace_details={
+            "retrieved_count": len(result.chunks),
+            "stop_reason": result.stop_reason,
+            "chunks": trace_chunks,
         },
     )

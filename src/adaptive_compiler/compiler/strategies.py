@@ -128,6 +128,70 @@ def build_reasoning_chain_path(profile: TaskProfile) -> DAG:
     return dag
 
 
+def build_rag_fast_path(profile: TaskProfile) -> DAG:
+    """Streamlined 4-node Adaptive RAG Path.
+
+    Eliminates redundant reflection/decomposition overhead on 8B local models:
+      1. QUERY_REWRITE (contextualizer — isolates current query)
+      2. RETRIEVE      (hybrid BM25 + section-boosted retrieval)
+      3. VERIFY        (deterministic relevance gate)
+      4. SYNTHESIZE    (strict <context>-only synthesizer or zero-hallucination refusal)
+    """
+    dag = DAG()
+    budget = profile.budget_allocation
+    retrieval_rounds = max(1, budget.max_retrieval_rounds)
+
+    qr_node = make_node(
+        NodeType.QUERY_REWRITE,
+        {
+            "max_tokens": 128,
+            "max_llm_calls": 1,
+            "max_retrieval_rounds": 0,
+            "timeout_seconds": max(15.0, budget.timeout_seconds * 0.3),
+        },
+        input_payload={"contextualize_only": True},
+    )
+    retrieve_node = make_node(
+        NodeType.RETRIEVE,
+        {
+            "max_tokens": 256,
+            "max_llm_calls": 1,
+            "max_retrieval_rounds": retrieval_rounds,
+            "timeout_seconds": max(20.0, budget.timeout_seconds * 0.4),
+        },
+        input_payload={"retrieval_route": "multi_query"},
+    )
+    verify_node = make_node(
+        NodeType.VERIFY,
+        {
+            "max_tokens": 128,
+            "max_llm_calls": 1,
+            "max_retrieval_rounds": 0,
+            "timeout_seconds": max(10.0, budget.timeout_seconds * 0.2),
+        },
+        input_payload={"relevance_gate": True},
+    )
+    synthesize_node = make_node(
+        NodeType.SYNTHESIZE,
+        {
+            "max_tokens": max(512, budget.max_tokens),
+            "max_llm_calls": 1,
+            "max_retrieval_rounds": 0,
+            "timeout_seconds": max(30.0, budget.timeout_seconds * 0.6),
+        },
+        input_payload={"strict_grounding": True},
+    )
+
+    for node in [qr_node, retrieve_node, verify_node, synthesize_node]:
+        dag.add_node(node)
+
+    dag.add_edge(qr_node.node_id, retrieve_node.node_id)
+    dag.add_edge(retrieve_node.node_id, verify_node.node_id)
+    dag.add_edge(verify_node.node_id, synthesize_node.node_id)
+
+    return dag
+
+
 def build_adaptive_rag_path(profile: TaskProfile) -> DAG:
     """Strategy 3 — Adaptive RAG Path.
 

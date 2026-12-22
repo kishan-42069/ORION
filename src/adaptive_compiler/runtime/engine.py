@@ -106,6 +106,7 @@ class AsyncExecutionEngine:
                         "prompt": result.prompt_tokens,
                         "completion": result.completion_tokens,
                     },
+                    details=result.trace_details,
                 )
             )
 

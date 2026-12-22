@@ -657,3 +657,41 @@ class TestSynthesizeExecutor:
 
         result = await execute_synthesize(node, ctx, services)
         assert result.output["uncertainty_level"] == "none"
+
+
+    @pytest.mark.asyncio
+    async def test_strict_grounding_empty_chunks_refuses_without_llm_call(self) -> None:
+        llm = _mock_llm("Should not be called", total_tokens=99)
+        profile = _profile(raw_task="Compare Section 9 and Section 15")
+
+        result = await synthesize(
+            query="Compare Section 9 and Section 15",
+            chunks=[],
+            profile=profile,
+            llm=llm,
+            strict_grounding=True,
+        )
+
+        assert "I couldn't find information about Section 9, Section 15 in the uploaded documents." == result.answer
+        assert result.tokens_used == 0
+        cast(AsyncMock, llm.complete).assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_relevance_gate_false_refuses_without_llm_call(self) -> None:
+        chunks = [_chunk("c1", "Unrelated boilerplate text.")]
+        llm = _mock_llm("Likely a scalable solution.", total_tokens=50)
+        profile = _profile(raw_task="Compare Section 9 and Section 15")
+
+        result = await synthesize(
+            query="Compare Section 9 and Section 15",
+            chunks=chunks,
+            profile=profile,
+            llm=llm,
+            strict_grounding=True,
+            relevance_passed=False,
+            missing_topics=["section 9", "section 15"],
+        )
+
+        assert "I couldn't find information about Section 9, Section 15 in the uploaded documents." == result.answer
+        assert result.tokens_used == 0
+        cast(AsyncMock, llm.complete).assert_not_awaited()

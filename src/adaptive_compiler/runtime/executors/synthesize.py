@@ -1,8 +1,10 @@
+"""SYNTHESIZE node executor."""
+
 from __future__ import annotations
 
 import contextlib
 
-from adaptive_compiler.domain.enums import SufficiencyState
+from adaptive_compiler.domain.enums import SufficiencyState, TaskType
 from adaptive_compiler.domain.models import ExecutionNode
 from adaptive_compiler.domain.rag_models import EvidenceChunk
 from adaptive_compiler.runtime.context import ExecutionContext
@@ -21,10 +23,29 @@ async def execute_synthesize(
     chunks: list[EvidenceChunk] = list(context.evidence)
 
     sufficiency_state: SufficiencyState | None = None
+    relevance_passed: bool | None = None
+    missing_topics: list[str] = []
+
     for payload in context.all_outputs().values():
-        if isinstance(payload, dict) and "sufficiency_state" in payload:
+        if not isinstance(payload, dict):
+            continue
+        if "sufficiency_state" in payload:
             with contextlib.suppress(ValueError):
                 sufficiency_state = SufficiencyState(payload["sufficiency_state"])
+        if "assessment_state" in payload:
+            with contextlib.suppress(ValueError):
+                sufficiency_state = SufficiencyState(payload["assessment_state"])
+        if "relevance_passed" in payload and isinstance(payload["relevance_passed"], bool):
+            relevance_passed = payload["relevance_passed"]
+        if isinstance(payload.get("missing_aspects"), list) and payload["missing_aspects"]:
+            missing_topics = [str(m) for m in payload["missing_aspects"]]
+
+    strict_grounding = bool(
+        node.input_payload.get("strict_grounding")
+        or context.profile.metadata.get("route") == "RAG_FAST"
+        or context.profile.task_type in (TaskType.KNOWLEDGE_RETRIEVAL, TaskType.MULTI_HOP)
+        or relevance_passed is not None
+    )
 
     disclosure = assess_uncertainty(
         sufficiency_state=sufficiency_state,
@@ -39,6 +60,9 @@ async def execute_synthesize(
         profile=context.profile,
         llm=services.gateway,
         uncertainty_disclosure=disclosure.disclosure,
+        strict_grounding=strict_grounding,
+        relevance_passed=relevance_passed,
+        missing_topics=missing_topics or None,
     )
 
     return NodeResult(
@@ -54,10 +78,11 @@ async def execute_synthesize(
                 for c in result.citations
             ],
             "invalid_citations": result.invalid_citations,
-            "uncertainty_level": disclosure.level,
-            "uncertainty_reasons": disclosure.reasons,
+            "uncertainty_level": "none" if (strict_grounding and not chunks) else disclosure.level,
+            "uncertainty_reasons": [] if (strict_grounding and not chunks) else disclosure.reasons,
             "injection_removals": result.injection_removals,
         },
         prompt_tokens=result.tokens_used,
         completion_tokens=0,
+        trace_details={"short_circuited": result.tokens_used == 0 and not chunks},
     )

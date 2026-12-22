@@ -83,6 +83,7 @@ class NodeTraceSchema(BaseModel):
     completion_tokens: int
     duration_seconds: float
     error: str | None
+    details: dict[str, Any] = Field(default_factory=dict)
 
 
 class TaskTraceResponse(BaseModel):
@@ -177,6 +178,26 @@ async def submit_task(
             metadata={"profiling_path": "fallback"},
         )
 
+    from adaptive_compiler.domain.enums import RetrievalNeed, TaskType
+    from adaptive_compiler.rag.memory_store import get_document_store
+
+    store = get_document_store()
+    if (
+        store.has_documents()
+        and profile.metadata.get("route") not in ("DIRECT", "REASONING_FAST", "RAG_FAST")
+        and (
+            profile.task_type in (TaskType.KNOWLEDGE_RETRIEVAL, TaskType.MULTI_HOP)
+            or bool(store.search(request.query, top_k=2))
+        )
+    ):
+        profile = profile.model_copy(
+            update={
+                "task_type": TaskType.KNOWLEDGE_RETRIEVAL,
+                "retrieval_need": RetrievalNeed.MANDATORY,
+                "metadata": {**profile.metadata, "route": "RAG_FAST"},
+            }
+        )
+
     if request.budget is None and settings.timeout_seconds > profile.budget_allocation.timeout_seconds:
         profile = profile.model_copy(
             update={
@@ -247,12 +268,13 @@ async def _run_task(task_id: str, gateway: Any, settings: AppSettings) -> None:
     profile = TaskProfile(**entry["profile"])
     context = ExecutionContext(task_id=task_id, profile=profile)
 
-    from adaptive_compiler.rag.controller import RetrievalResult
+    from adaptive_compiler.rag.memory_store import (
+        InMemoryRAGController,
+        get_document_store,
+    )
     from adaptive_compiler.rag.query_planner import QueryPlanner
 
-    class _NoOpRAGController:
-        async def retrieve(self, plan: Any, tokens_used: int = 0) -> RetrievalResult:
-            return RetrievalResult(chunks=[], stop_reason="no_vector_store_configured")
+    store = get_document_store()
 
     class _NoOpReranker:
         async def rerank_and_deduplicate(self, query: str, chunks: list[Any]) -> list[Any]:
@@ -279,7 +301,7 @@ async def _run_task(task_id: str, gateway: Any, settings: AppSettings) -> None:
             profile,
         )),
         query_planner=QueryPlanner(gateway=gateway),
-        rag_controller=cast(Any, _NoOpRAGController()),
+        rag_controller=cast(Any, InMemoryRAGController(store=store)),
         reranker=cast(Any, _NoOpReranker()),
         embedder=None,
         extra={"enable_deterministic_math": settings.enable_deterministic_math},
@@ -374,6 +396,7 @@ async def get_task_trace(task_id: str) -> TaskTraceResponse:
             completion_tokens=nr.token_usage.get("completion", 0) if isinstance(nr.token_usage, dict) else 0,
             duration_seconds=nr.duration_seconds or 0.0,
             error=nr.error,
+            details=nr.details,
         )
         for nr in trace.node_records
     ]
@@ -391,23 +414,29 @@ async def get_task_trace(task_id: str) -> TaskTraceResponse:
 
 @router.post("/documents", response_model=DocumentIngestResponse, status_code=201)
 async def ingest_document(request: DocumentIngestRequest) -> DocumentIngestResponse:
-    """Ingest a document into the vector store (placeholder — wired to storage adapter)."""
+    """Ingest and section-index a document into the active retrieval store."""
+    from adaptive_compiler.rag.memory_store import get_document_store
+
     document_id = str(uuid.uuid4())
-    # In full deployment, this delegates to the RAG ingestion pipeline.
-    # Returned chunk_count is an estimate based on content length.
-    estimated_chunks = max(1, len(request.content.split()) // 150)
+    chunks = get_document_store().add_document(
+        document_id=document_id,
+        title=request.title,
+        content=request.content,
+        doc_format=request.format,
+    )
     return DocumentIngestResponse(
         document_id=document_id,
-        chunk_count=estimated_chunks,
+        chunk_count=len(chunks),
         status="ingested",
     )
 
 
 @router.delete("/documents/{document_id}", status_code=204)
 async def delete_document(document_id: str) -> None:
-    """Delete a document and its chunks from the vector store."""
-    # In full deployment, delegates to StorageAdapter.delete_document().
-    pass
+    """Delete a document and its indexed chunks from the retrieval store."""
+    from adaptive_compiler.rag.memory_store import get_document_store
+
+    get_document_store().delete_document(document_id)
 
 
 @router.post("/benchmark")

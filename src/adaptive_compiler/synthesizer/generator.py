@@ -4,9 +4,9 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from adaptive_compiler.adapters.llm import LLMConfig, compute_node_num_ctx
-from adaptive_compiler.domain.enums import NodeType
+from adaptive_compiler.adapters.llm import LLMConfig, compute_session_num_ctx
 from adaptive_compiler.domain.rag_models import EvidenceChunk
+from adaptive_compiler.rag.memory_store import extract_section_refs
 from adaptive_compiler.synthesizer.injection_filter import filter_chunks
 
 if TYPE_CHECKING:
@@ -16,15 +16,22 @@ if TYPE_CHECKING:
 
 _CITATION_RE = re.compile(r"\[Doc(\d+)(?:,\s*p\.(\d+))?\]")
 
+_STRICT_SYSTEM_PROMPT = (
+    "You are a strict document-grounded assistant. Answer ONLY using facts explicitly "
+    "present in the <context> blocks below. Cite each claim with [DocN]. "
+    "Do NOT use outside knowledge, guess, or speculate. "
+    "NEVER use hedging words like 'likely', 'might', 'could be', or 'typically'. "
+    "If any requested section or fact is missing from <context>, explicitly say it is not in the documents."
+)
+
 _SYNTHESIS_PROMPT = """\
-Answer concisely using ONLY the [DocN] evidence below. Cite claims as [DocN] or [DocN, p.P]. State if evidence is insufficient.
+<context>
+{evidence_block}
+</context>
 
 Question: {query}
 
-Evidence:
-{evidence_block}
-
-Answer:"""
+Grounded Answer (cite [DocN]):"""
 
 
 @dataclass
@@ -48,11 +55,23 @@ def _build_evidence_block(chunks: list[EvidenceChunk]) -> str:
     """Format chunks as numbered evidence block for synthesis."""
     lines: list[str] = []
     for i, chunk in enumerate(chunks, start=1):
-        meta = f"[Doc{i}]"
+        meta_parts = [f"Doc{i}"]
+        if chunk.metadata and chunk.metadata.get("section_header"):
+            meta_parts.append(str(chunk.metadata["section_header"]))
         if chunk.metadata and "page" in chunk.metadata:
-            meta = f"[Doc{i}, p.{chunk.metadata['page']}]"
-        lines.append(f"{meta} {chunk.content.strip()}")
+            meta_parts.append(f"p.{chunk.metadata['page']}")
+        label = ", ".join(meta_parts)
+        lines.append(f"[{label}] {chunk.content.strip()}")
     return "\n\n".join(lines)
+
+
+def _format_missing_topic(query: str, missing_topics: list[str] | None = None) -> str:
+    if missing_topics:
+        return ", ".join(t.title() if t.startswith(("section ", "chapter ", "appendix ", "part ")) else t for t in missing_topics)
+    refs = extract_section_refs(query)
+    if refs:
+        return ", ".join(r.title() for r in dict.fromkeys(refs))
+    return query.strip().rstrip("?.!")
 
 
 def extract_citations(
@@ -93,8 +112,27 @@ async def synthesize(
     llm: LLMGateway,
     uncertainty_disclosure: str = "",
     verification_result: VerificationResult | None = None,
+    *,
+    strict_grounding: bool = False,
+    relevance_passed: bool | None = None,
+    missing_topics: list[str] | None = None,
 ) -> SynthesisResult:
-    """Generate a grounded, cited answer from retrieved evidence."""
+    """Generate a grounded, cited answer or deterministic refusal when ungrounded."""
+    del profile, verification_result
+
+    # Hard zero-hallucination short-circuit: bypass LLM when retrieval failed relevance gate or returned empty.
+    if (strict_grounding and not chunks) or (relevance_passed is False):
+        topic = _format_missing_topic(query, missing_topics)
+        refusal = f"I couldn't find information about {topic} in the uploaded documents."
+        return SynthesisResult(
+            answer=refusal,
+            grounded_answer=refusal,
+            citations=[],
+            invalid_citations=[],
+            tokens_used=0,
+            injection_removals=0,
+        )
+
     raw_contents = [c.content for c in chunks]
     clean_contents, total_removed = filter_chunks(raw_contents)
 
@@ -105,25 +143,27 @@ async def synthesize(
 
     if safe_chunks:
         evidence_block = _build_evidence_block(safe_chunks)
-        prompt = _SYNTHESIS_PROMPT.format(
+        prompt = f"{_STRICT_SYSTEM_PROMPT}\n\n" + _SYNTHESIS_PROMPT.format(
             query=query,
             evidence_block=evidence_block,
         )
+        messages = [{"role": "user", "content": prompt}]
     else:
-        prompt = (
-            f"Answer the following question concisely and accurately.\n\n"
-            f"Question: {query}\n\nAnswer:"
-        )
+        messages = [
+            {
+                "role": "user",
+                "content": (
+                    f"Answer the following question concisely and accurately.\n\n"
+                    f"Question: {query}\n\nAnswer:"
+                ),
+            }
+        ]
 
-    evidence_chars = sum(len(c.content) for c in safe_chunks)
     response = await llm.complete(
-        messages=[{"role": "user", "content": prompt}],
+        messages=messages,
         config=LLMConfig(
-            num_ctx=compute_node_num_ctx(
-                NodeType.SYNTHESIZE,
-                has_evidence=bool(safe_chunks),
-                evidence_chars=evidence_chars,
-            )
+            temperature=0.0 if safe_chunks else 0.1,
+            num_ctx=compute_session_num_ctx(has_documents=bool(safe_chunks)),
         ),
     )
     answer_text = response.content

@@ -303,3 +303,16 @@ class TestReasoningCompilerRouting:
         verify_node = next(n for n in nodes if n.node_type == NodeType.VERIFY)
         assert verify_node.input_payload.get("deterministic_only") is True
         assert verify_node.input_payload.get("max_retries") == 1
+
+    def test_rag_fast_route_compiles_four_node_graph(self) -> None:
+        profile = _make_profile(TaskType.KNOWLEDGE_RETRIEVAL, complexity=0.5, retrieval_need=RetrievalNeed.MANDATORY)
+        profile = profile.model_copy(update={"metadata": {"route": "RAG_FAST"}})
+        dag = _route(profile)
+        nodes = dag.all_nodes()
+        assert len(nodes) == 4
+        assert _node_types(dag) == {
+            NodeType.QUERY_REWRITE,
+            NodeType.RETRIEVE,
+            NodeType.VERIFY,
+            NodeType.SYNTHESIZE,
+        }
