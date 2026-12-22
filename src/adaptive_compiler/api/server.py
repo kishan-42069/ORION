@@ -1,8 +1,7 @@
 """FastAPI application factory for ORION.
 
 Creates and wires the FastAPI app with lifespan, routers, and telemetry.
-All heavy resources (gateway, profiler) are initialised once on startup
-and torn down on shutdown via the lifespan context manager.
+Shares configuration with the CLI-native OrionConfig.
 """
 
 from __future__ import annotations
@@ -12,29 +11,16 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
-from pydantic import Field
-from pydantic_settings import BaseSettings
 
 from adaptive_compiler.adapters.llm import LLMConfig, LLMGateway
+from adaptive_compiler.application.config import OrionConfig
 from adaptive_compiler.telemetry import configure_telemetry
 
 logger = logging.getLogger(__name__)
 
 
-class AppSettings(BaseSettings):
-    model_config = {"env_prefix": "ORION_", "case_sensitive": False}
-
-    model_name: str = Field(default="ollama/llama3.1:8b")
-    api_base: str | None = Field(default=None)
-    telemetry_endpoint: str | None = Field(default=None)
-    max_tokens: int = Field(default=2048)
-    timeout_seconds: float = Field(default=60.0)
-    service_name: str = Field(default="orion")
-    enable_heuristic_gate: bool = Field(default=True)
-    enable_heuristic_fastpath: bool = Field(default=True)
-    enable_deterministic_math: bool = Field(default=True)
-    async_durable: bool = Field(default=False)
-    max_workers: int | None = Field(default=None)
+class AppSettings(OrionConfig):
+    """FastAPI configuration inheriting ORION_* settings from OrionConfig."""
 
 
 # Module-level shared gateway — set during lifespan startup.

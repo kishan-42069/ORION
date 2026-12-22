@@ -63,6 +63,8 @@ async def execute_synthesize(
         strict_grounding=strict_grounding,
         relevance_passed=relevance_passed,
         missing_topics=missing_topics or None,
+        stream=bool((getattr(services, "extra", None) or {}).get("stream", False)),
+        on_token=(getattr(services, "extra", None) or {}).get("on_token"),
     )
 
     return NodeResult(

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -116,6 +117,8 @@ async def synthesize(
     strict_grounding: bool = False,
     relevance_passed: bool | None = None,
     missing_topics: list[str] | None = None,
+    stream: bool = False,
+    on_token: Callable[[str], None] | None = None,
 ) -> SynthesisResult:
     """Generate a grounded, cited answer or deterministic refusal when ungrounded."""
     del profile, verification_result
@@ -159,15 +162,27 @@ async def synthesize(
             }
         ]
 
-    response = await llm.complete(
-        messages=messages,
-        config=LLMConfig(
-            temperature=0.0 if safe_chunks else 0.1,
-            num_ctx=compute_session_num_ctx(has_documents=bool(safe_chunks)),
-        ),
+    synth_cfg = LLMConfig(
+        temperature=0.0 if safe_chunks else 0.1,
+        num_ctx=compute_session_num_ctx(has_documents=bool(safe_chunks)),
     )
-    answer_text = response.content
-    tokens = response.total_tokens
+    if stream and callable(on_token) and hasattr(llm, "stream_complete"):
+        parts: list[str] = []
+        async for delta in llm.stream_complete(messages=messages, config=synth_cfg):
+            parts.append(delta)
+            on_token(delta)
+        answer_text = "".join(parts)
+        tokens = max(
+            1,
+            sum(len(m["content"].split()) for m in messages) + len(answer_text.split()),
+        )
+    else:
+        response = await llm.complete(
+            messages=messages,
+            config=synth_cfg,
+        )
+        answer_text = response.content
+        tokens = response.total_tokens
 
     citations, invalid = extract_citations(answer_text, safe_chunks)
     grounded = answer_text + uncertainty_disclosure

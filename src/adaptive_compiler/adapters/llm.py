@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import AsyncIterator
 from typing import Any, TypeVar
 
 import litellm
@@ -165,6 +166,39 @@ class LLMGateway:
             content = content[start:end]
 
         return schema.model_validate_json(content)
+
+    async def stream_complete(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        config: LLMConfig | None = None,
+    ) -> AsyncIterator[str]:
+        """Stream chat completion text deltas via LiteLLM."""
+        cfg = self._resolve_config(config)
+        kwargs: dict[str, Any] = {
+            "model": cfg.model,
+            "messages": messages,
+            "temperature": cfg.temperature,
+            "max_tokens": cfg.max_tokens,
+            "timeout": cfg.timeout,
+            "stream": True,
+        }
+        if cfg.api_base:
+            kwargs["api_base"] = cfg.api_base
+        if cfg.model.startswith(("ollama/", "ollama_chat/")):
+            kwargs["num_ctx"] = cfg.num_ctx if cfg.num_ctx is not None else 4096
+            if cfg.keep_alive is not None:
+                kwargs["keep_alive"] = cfg.keep_alive
+
+        response = await litellm.acompletion(**kwargs)
+        async for chunk in response:
+            choices = getattr(chunk, "choices", None)
+            if not choices:
+                continue
+            delta = getattr(choices[0], "delta", None)
+            text = getattr(delta, "content", None) if delta is not None else None
+            if text:
+                yield str(text)
 
     def build_messages(
         self,

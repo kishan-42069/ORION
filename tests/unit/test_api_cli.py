@@ -17,7 +17,9 @@ from adaptive_compiler.api.routes import (
     TaskRequest,
 )
 from adaptive_compiler.api.server import AppSettings, create_app
-from adaptive_compiler.cli.main import _build_parser
+from typer.testing import CliRunner
+
+from adaptive_compiler.cli.main import app as cli_app
 from adaptive_compiler.telemetry import (
     async_trace_phase,
     configure_telemetry,
@@ -186,64 +188,155 @@ class TestDocumentEndpoints:
 
 
 class TestCLIParser:
-    def test_run_command_parses_query(self) -> None:
-        parser = _build_parser()
-        args = parser.parse_args(["run", "--query", "What is AI?"])
-        assert args.command == "run"
-        assert args.query == "What is AI?"
+    def test_help_lists_core_commands(self) -> None:
+        runner = CliRunner()
+        res = runner.invoke(cli_app, ["--help"])
+        assert res.exit_code == 0
+        for cmd in ("init", "status", "models", "run", "ingest", "config", "logs", "benchmark"):
+            assert cmd in res.output
 
-    def test_run_command_default_model(self) -> None:
-        parser = _build_parser()
-        args = parser.parse_args(["run", "--query", "Test"])
-        assert args.model == "ollama/llama3.1:8b"
+    def test_run_help_shows_flags(self) -> None:
+        runner = CliRunner()
+        res = runner.invoke(cli_app, ["run", "--help"])
+        assert res.exit_code == 0
+        for flag in ("--query", "--model", "--no-retrieval", "--trace", "--stream", "--json"):
+            assert flag in res.output
 
-    def test_run_command_custom_model(self) -> None:
-        parser = _build_parser()
-        args = parser.parse_args(["run", "--query", "Test", "--model", "openai/gpt-4o"])
-        assert args.model == "openai/gpt-4o"
+    def test_run_missing_query_exits_nonzero(self) -> None:
+        runner = CliRunner()
+        res = runner.invoke(cli_app, ["run"])
+        assert res.exit_code != 0
 
-    def test_run_no_retrieval_flag(self) -> None:
-        parser = _build_parser()
-        args = parser.parse_args(["run", "--query", "Test", "--no-retrieval"])
-        assert args.no_retrieval is True
+    def test_init_and_config_persist_in_orion_home(self, tmp_path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+        monkeypatch.setenv("ORION_HOME", str(tmp_path))
+        runner = CliRunner()
 
-    def test_benchmark_command_parses(self) -> None:
-        parser = _build_parser()
-        args = parser.parse_args(["benchmark"])
-        assert args.command == "benchmark"
-        assert args.baselines is None
-        assert args.category is None
+        init_res = runner.invoke(cli_app, ["init", "--yes", "--model", "ollama/qwen2.5:7b"])
+        assert init_res.exit_code == 0
+        assert (tmp_path / "config.json").is_file()
 
-    def test_benchmark_with_category(self) -> None:
-        parser = _build_parser()
-        args = parser.parse_args(["benchmark", "--category", "factual"])
-        assert args.category == "factual"
+        get_res = runner.invoke(cli_app, ["config", "get", "model_name"])
+        assert get_res.exit_code == 0
+        assert "ollama/qwen2.5:7b" in get_res.output
 
-    def test_benchmark_with_baselines(self) -> None:
-        parser = _build_parser()
-        args = parser.parse_args(["benchmark", "--baselines", "no_retrieval", "full_orion"])
-        assert args.baselines == ["no_retrieval", "full_orion"]
+        set_res = runner.invoke(cli_app, ["config", "set", "timeout_seconds", "120"])
+        assert set_res.exit_code == 0
+        get_t = runner.invoke(cli_app, ["config", "get", "timeout_seconds"])
+        assert "120.0" in get_t.output
 
-    def test_ingest_command_parses(self) -> None:
-        parser = _build_parser()
-        args = parser.parse_args(["ingest", "/path/to/file.md"])
-        assert args.command == "ingest"
-        assert args.file == "/path/to/file.md"
+    def test_status_and_models_json(self, tmp_path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+        monkeypatch.setenv("ORION_HOME", str(tmp_path))
+        runner = CliRunner()
 
-    def test_health_command_parses(self) -> None:
-        parser = _build_parser()
-        args = parser.parse_args(["health"])
-        assert args.command == "health"
+        st_res = runner.invoke(cli_app, ["status", "--json"])
+        assert st_res.exit_code == 0
+        assert '"status": "ok"' in st_res.output
 
-    def test_missing_command_raises(self) -> None:
-        parser = _build_parser()
-        with pytest.raises(SystemExit):
-            parser.parse_args([])
+        m_res = runner.invoke(cli_app, ["models", "--json"])
+        assert m_res.exit_code == 0
+        assert '"active_model"' in m_res.output
 
-    def test_run_missing_query_raises(self) -> None:
-        parser = _build_parser()
-        with pytest.raises(SystemExit):
-            parser.parse_args(["run"])
+    def test_run_trivial_math_cli_and_logs(self, tmp_path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+        monkeypatch.setenv("ORION_HOME", str(tmp_path))
+        runner = CliRunner()
+
+        res = runner.invoke(cli_app, ["run", "--query", "2+2", "--json"])
+        assert res.exit_code == 0
+        assert '"final_answer": "4"' in res.output
+        assert '"status": "completed"' in res.output
+
+        logs_res = runner.invoke(cli_app, ["logs", "--json"])
+        assert logs_res.exit_code == 0
+        assert '"route": "DIRECT"' in logs_res.output
+
+    def test_cli_ingest_and_grounded_rag_execution(self, tmp_path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+        from unittest.mock import AsyncMock, MagicMock, patch
+        monkeypatch.setenv("ORION_HOME", str(tmp_path))
+        spec = tmp_path / "spec.md"
+        spec.write_text(
+            "# Section 9: Auth\nUses Ed25519 tokens.\n\n"
+            "# Section 15: Storage\nUses pgvector HNSW.",
+            encoding="utf-8",
+        )
+
+        runner = CliRunner()
+        ing = runner.invoke(cli_app, ["ingest", str(spec)])
+        assert ing.exit_code == 0
+        assert "2 chunks" in ing.output
+
+        docs = runner.invoke(cli_app, ["docs", "list"])
+        assert docs.exit_code == 0
+        assert "spec.md" in docs.output
+
+        mock_gw = MagicMock()
+        mock_gw.complete = AsyncMock(
+            return_value=MagicMock(
+                content="Section 9 uses Ed25519 tokens [Doc1] and Section 15 uses pgvector HNSW [Doc2].",
+                prompt_tokens=80,
+                completion_tokens=30,
+                model="ollama/rnj-1-16k:latest",
+                total_tokens=110,
+            )
+        )
+        mock_gw.complete_structured = AsyncMock()
+        with patch("adaptive_compiler.application.runtime.LLMGateway", return_value=mock_gw):
+            run_res = runner.invoke(cli_app, ["run", "Compare Section 9 and Section 15", "--trace"])
+            assert run_res.exit_code == 0
+            assert "Ed25519" in run_res.output
+            assert "Execution Trace" in run_res.output
+
+    def test_interactive_session_multiturn_and_slash_commands(self, tmp_path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+        import asyncio
+        from io import StringIO
+        from rich.console import Console
+        from adaptive_compiler.application.config import OrionConfig
+        from adaptive_compiler.application.runtime import OrionRuntime
+        from adaptive_compiler.cli.session import run_interactive_session
+
+        monkeypatch.setenv("ORION_HOME", str(tmp_path))
+        runtime = OrionRuntime(config=OrionConfig(), home_dir=tmp_path)
+        inputs = iter(["2+2", "/trace", "/history", "/exit"])
+        out = StringIO()
+        con = Console(file=out, force_terminal=False)
+        monkeypatch.setattr(con, "input", lambda _prompt="": next(inputs))
+
+        rc = asyncio.run(run_interactive_session(runtime, con))
+        assert rc == 0
+        rendered = out.getvalue()
+        assert "ORION" in rendered
+        assert "4" in rendered
+        assert "Execution Trace" in rendered
+        sessions = runtime.session_store.list_sessions()
+        assert len(sessions) == 1
+        assert len(sessions[0].turns) == 2
+
+    def test_cli_matches_api_runtime_execution(self, tmp_path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+        from unittest.mock import AsyncMock, MagicMock, patch
+        from fastapi.testclient import TestClient
+        from adaptive_compiler.api.server import AppSettings, create_app
+        from adaptive_compiler.application.config import OrionConfig
+        from adaptive_compiler.application.runtime import OrionRuntime
+        from adaptive_compiler.rag.memory_store import get_document_store
+
+        monkeypatch.setenv("ORION_HOME", str(tmp_path))
+        get_document_store().clear()
+
+        mock_gw = MagicMock()
+        mock_gw.complete = AsyncMock()
+        mock_gw.complete_structured = AsyncMock()
+
+        runtime = OrionRuntime(config=OrionConfig(), home_dir=tmp_path, gateway=mock_gw)
+        cli_res = __import__("asyncio").run(runtime.execute_task("Compare Section 9 and Section 15"))
+
+        app = create_app(AppSettings())
+        with TestClient(app) as client:
+            with patch("adaptive_compiler.api.routes.get_gateway", return_value=mock_gw):
+                r = client.post("/tasks", json={"query": "Compare Section 9 and Section 15"})
+                tid = r.json()["task_id"]
+                api_res = client.get(f"/tasks/{tid}").json()
+
+        assert cli_res.final_answer == api_res["final_answer"]
+        assert cli_res.dag_node_count == r.json()["dag_node_count"] == 4
 
 
 # ---------------------------------------------------------------------------

@@ -6,10 +6,12 @@ when no external PostgreSQL/pgvector instance is attached.
 
 from __future__ import annotations
 
+import json
 import math
 import re
 import threading
 from collections import Counter
+from pathlib import Path
 from typing import Any
 
 from adaptive_compiler.domain.enums import RetrievalRoute, SufficiencyState
@@ -75,6 +77,80 @@ class InMemoryDocumentStore:
             for c in enriched:
                 self._chunks[c.chunk_id] = c
         return enriched
+
+    def add_chunks(
+        self,
+        document_id: str,
+        title: str,
+        chunks: list[EvidenceChunk],
+        doc_format: str = "markdown",
+    ) -> list[EvidenceChunk]:
+        """Store pre-chunked EvidenceChunk objects (e.g. from PDF/MD/HTML loaders)."""
+        enriched = [
+            c.model_copy(
+                update={
+                    "metadata": {
+                        **c.metadata,
+                        "title": title,
+                        "format": doc_format,
+                    }
+                }
+            )
+            for c in chunks
+        ]
+        with self._lock:
+            self._documents[document_id] = {
+                "document_id": document_id,
+                "title": title,
+                "format": doc_format,
+                "chunk_ids": [c.chunk_id for c in enriched],
+            }
+            for c in enriched:
+                self._chunks[c.chunk_id] = c
+        return enriched
+
+    def list_documents(self) -> list[dict[str, Any]]:
+        """Return metadata summaries of all indexed documents."""
+        with self._lock:
+            return [
+                {
+                    "document_id": d["document_id"],
+                    "title": d["title"],
+                    "format": d.get("format", "unknown"),
+                    "chunk_count": len(d.get("chunk_ids", [])),
+                }
+                for d in self._documents.values()
+            ]
+
+    def save_to_file(self, path: Path) -> None:
+        """Persist document metadata and chunks as JSON."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with self._lock:
+            payload = {
+                "documents": list(self._documents.values()),
+                "chunks": [c.model_dump() for c in self._chunks.values()],
+            }
+        path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    def load_from_file(self, path: Path) -> None:
+        """Load previously persisted documents and chunks if file exists."""
+        if not path.is_file():
+            return
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return
+        docs = raw.get("documents", [])
+        chunks = raw.get("chunks", [])
+        with self._lock:
+            self._documents = {
+                d["document_id"]: d for d in docs if isinstance(d, dict) and "document_id" in d
+            }
+            self._chunks = {}
+            for item in chunks:
+                if isinstance(item, dict):
+                    chunk = EvidenceChunk(**item)
+                    self._chunks[chunk.chunk_id] = chunk
 
     def delete_document(self, document_id: str) -> bool:
         with self._lock:

@@ -8,9 +8,9 @@ Research Title: *Compiling Problems into Reasoning Programs: Adaptive Test-Time 
 
 ## What is ORION
 
-ORION is a model-agnostic execution compiler and runtime that transforms user queries into dynamic Directed Acyclic Graphs (DAGs) of discrete reasoning and retrieval steps. Rather than routing all queries through a monolithic pipeline or static chain-of-thought prompt, ORION dynamically compiles an optimal execution topology tailored to the complexity, domain, freshness needs, and uncertainty profile of the task.
+ORION is a CLI-native, model-agnostic execution compiler and runtime that transforms user queries into dynamic Directed Acyclic Graphs (DAGs) of discrete reasoning and retrieval steps. Rather than routing all queries through a monolithic pipeline or static chain-of-thought prompt, ORION dynamically compiles an optimal execution topology tailored to the complexity, domain, freshness needs, and uncertainty profile of the task.
 
-The system requires zero fine-tuning or weight modification. It orchestrates test-time compute and retrieval using a custom, dependency-free execution engine, providing provenance-grounded answers with verifiable citations and explicit epistemic uncertainty disclosures.
+The system requires zero fine-tuning or weight modification. It orchestrates test-time compute and retrieval using a custom, dependency-free execution engine, providing provenance-grounded answers with verifiable citations and explicit epistemic uncertainty disclosures directly in the terminal.
 
 ---
 
@@ -28,53 +28,54 @@ ORION addresses these challenges by introducing:
 - **Adaptive Test-Time Compute**: Allocates reasoning depth, verification tiers, and retrieval rounds proportional to estimated task complexity and uncertainty.
 - **Selective Replanning**: Diagnoses execution failures and prunes only the failed node and its downstream dependents, preserving valid intermediate state across retry budgets.
 - **Strict Provenance and Epistemic Honesty**: Enforces citation integrity against retrieved chunks, sanitizes adversarial prompt injection patterns, and explicitly qualifies answers with uncertainty levels when evidence is conflicting or incomplete.
-- **Zero Heavy Framework Lock-In**: Implements a standalone topological scheduler without dependency on external orchestration frameworks.
+- **Zero Heavy Framework Lock-In**: Implements a standalone `graphlib` topological scheduler without dependency on external orchestration frameworks.
 
 ---
 
 ## How It Works
 
-ORION processes a task through an end-to-end discrete compilation lifecycle:
+ORION processes every task through an end-to-end discrete compilation lifecycle:
 
 1. **Task Profiling**  
-   The task profiler analyzes the query using lightweight heuristics and classification signals to estimate task type, complexity, uncertainty, and retrieval necessity, producing a structured profile.
+   A fast pre-profiler heuristic gate checks trivial direct queries and self-contained math/logic tasks, falling back to model-assisted classification when needed to produce a validated `TaskProfile`.
 
 2. **Strategy Routing and DAG Compilation**  
-   Based on the profile, the compiler selects an optimal strategy (Direct QA, Reasoning Chain, Adaptive RAG, or Hybrid Decomposed) and generates a validated DAG of typed execution nodes (such as Decompose, Query Rewrite, Retrieve, Rerank, Solve, Compare, Critique, Verify, Replan, and Synthesize).
+   Based on the profile, the compiler selects the minimal reliable strategy (`DIRECT`, `REASONING_FAST`, `RAG_FAST`, `REASONING_CHAIN`, `ADAPTIVE_RAG`, or `HYBRID_DECOMPOSED`) and generates a validated DAG of typed execution nodes.
 
 3. **Asynchronous Topological Execution**  
-   The custom DAG engine resolves node dependencies and executes non-conflicting nodes concurrently under strict token, timeout, and call budgets.
+   The custom DAG engine resolves dependencies and executes ready nodes under strict token, timeout, and call budgets.
 
 4. **Adaptive Retrieval**  
-   When external knowledge is required, the retrieval subsystem executes hybrid search (dense embeddings combined with lexical BM25), neural cross-encoder reranking, and evidence sufficiency assessments. If evidence is insufficient, it dynamically triggers targeted iterative retrieval queries.
+   When external knowledge is required, the retrieval subsystem performs section-aware indexing, hybrid search (dense embeddings combined with lexical BM25 and section boosting), optional cross-encoder reranking, and evidence sufficiency assessments.
 
 5. **Multi-Tier Verification and Selective Replanning**  
    Generated outputs pass through tiered verification checks:
-   - Tier 1: Deterministic validation (schema, syntax, and assertions).
+   - Tier 1: Deterministic validation (JSON schema, Python syntax, AST arithmetic/equation checks).
    - Tier 2: Evidence grounding and claim entailment.
-   - Tier 3: Semantic critique for high-uncertainty tasks.  
-   If a check fails, the diagnostics engine classifies the failure and the replanner surgically repairs the affected subgraph without invalidating upstream work.
+   - Tier 3: Semantic critique for high-complexity, high-uncertainty tasks.  
+   If verification or execution fails, the diagnostics engine classifies the root cause and the replanner repairs the affected subgraph.
 
 6. **Grounded Synthesis and Provenance Tracking**  
-   Retrieved context is filtered for prompt injections before synthesis. The synthesizer attributes factual claims to real source chunks, validates citation tags against retrieved document identifiers, and attaches structured epistemic uncertainty disclosures.
+   Retrieved context is filtered for prompt injections before synthesis. The synthesizer cites source chunks (`[DocN]`), refuses deterministically when required evidence is missing, and attaches structured epistemic uncertainty disclosures.
 
 ---
 
 ## System Architecture
 
-ORION is organized into modular layers:
+ORION is structured into clean, modular layers:
 
+- **CLI Interface Layer (`adaptive_compiler.cli`)**: Typer + Rich terminal interface providing one-shot commands and an interactive multi-turn session (`main.py`, `session.py`, `renderers.py`).
+- **Application Runtime Layer (`adaptive_compiler.application`)**: Coordinates initialization, `OrionConfig` (`~/.orion/config.json` + `ORION_*` environment variables), persistent sessions (`~/.orion/sessions/`), structured execution logs (`~/.orion/logs/runs.jsonl`), and the shared `OrionRuntime` pipeline.
 - **Domain Layer (`adaptive_compiler.domain`)**: Pure Pydantic v2 schemas and enums defining task profiles, execution nodes, DAG definitions, budgets, and evidence models.
-- **Model and Storage Adapters (`adaptive_compiler.adapters`)**: Unified gateways for model inference (LiteLLM/Ollama/vLLM), embedding generation, cross-encoder reranking, and persistent vector/lexical storage (PostgreSQL + pgvector).
-- **Task Profiler (`adaptive_compiler.profiler`)**: Heuristic and classifier-driven analyzers that estimate task parameters and compute requirements.
-- **Reasoning Compiler (`adaptive_compiler.compiler`)**: Dynamic topology builder that translates task profiles into validated DAGs.
-- **Adaptive RAG Controller (`adaptive_compiler.rag`)**: Ingestion, hybrid retrieval, query reformulation, cross-encoder reranking, and evidence sufficiency evaluation.
-- **Async Runtime Engine (`adaptive_compiler.runtime`)**: Topological scheduler, execution context, and node dispatchers supporting parallel batch execution and budget enforcement.
+- **Task Profiler (`adaptive_compiler.profiler`)**: Heuristic gate and classifier-driven analyzers estimating task parameters and resource allocations.
+- **Reasoning Compiler (`adaptive_compiler.compiler`)**: Dynamic topology builder translating task profiles into validated DAGs.
+- **Async Runtime Engine (`adaptive_compiler.runtime`)**: Topological scheduler, execution context, and typed node executors supporting parallel batch execution and budget enforcement.
+- **Adaptive RAG Controller (`adaptive_compiler.rag`)**: Structure/section-aware ingestion, in-memory hybrid BM25 + section-boosted store, PostgreSQL hybrid search, query planning, reranking, and evidence sufficiency checks.
 - **Verification and Recovery (`adaptive_compiler.verifier`, `adaptive_compiler.recovery`)**: Multi-tier verification pipeline, failure diagnostics, and surgical DAG replanner.
 - **Final Synthesizer (`adaptive_compiler.synthesizer`)**: Anti-injection filtering, provenance tracking, citation integrity checking, and epistemic uncertainty signaling.
-- **Evaluation Suite (`adaptive_compiler.evaluation`)**: Benchmark harness supporting curated task datasets, comparative research baselines, ablation feature toggles, and report generation.
-- **Service, CLI, and Telemetry (`adaptive_compiler.api`, `adaptive_compiler.cli`, `adaptive_compiler.telemetry`)**: FastAPI REST service, command-line interface (`run`, `benchmark`, `ingest`, `health`), and OpenTelemetry tracing.
-- **Web Workspace (`frontend/`)**: React, TypeScript, Vite, and Tailwind CSS interface providing a clean chat workspace, conversation history, document ingestion panel, and expandable execution trace inspection.
+- **Model and Storage Adapters (`adaptive_compiler.adapters`)**: Unified gateways for model inference (`LiteLLM` across Ollama, OpenAI, Anthropic, Gemini, vLLM), embeddings, cross-encoder reranking, and persistent vector/lexical storage (`PostgreSQL + pgvector`).
+- **Evaluation and Observability (`adaptive_compiler.evaluation`, `adaptive_compiler.telemetry`)**: Benchmark harness with 8 baselines and ablation toggles, plus OpenTelemetry span tracing.
+- **Optional Service Adapter (`adaptive_compiler.api`)**: FastAPI HTTP adapter delegating to `OrionRuntime`, retained for programmatic service usage via `orion serve`.
 
 ---
 
@@ -83,54 +84,75 @@ ORION is organized into modular layers:
 ### Prerequisites
 
 - Python 3.12+ and `uv`
-- Node.js 18+ and `npm` (for the web frontend)
 - Ollama (for local models) or an API key for a LiteLLM-supported provider
 - Docker and Docker Compose (optional, for PostgreSQL + pgvector)
 
 ### Setup
 
-1. Install Python dependencies:
-   ```bash
-   uv sync --extra dev
-   ```
+```bash
+uv sync --extra dev
+```
 
-2. Install frontend dependencies:
-   ```bash
-   cd frontend
-   npm install
-   cd ..
-   ```
+*(If your workspace path prevents editable `.pth` resolution, prefix CLI invocations with `PYTHONPATH=src`.)*
 
 ---
 
-## Running the Project
+## Usage
 
-### 1. Start the Backend API
-
-Point `ORION_MODEL_NAME` to your local Ollama model (or any LiteLLM model identifier) and start FastAPI:
+### Initialize Configuration
 
 ```bash
-ORION_MODEL_NAME="your-model-name" ORION_TIMEOUT_SECONDS=180 PYTHONPATH=src .venv/bin/uvicorn adaptive_compiler.api.server:create_app --factory --host 0.0.0.0 --port 8000
+PYTHONPATH=src .venv/bin/python -m adaptive_compiler.cli init
 ```
 
-### 2. Start the Frontend Workspace
+Configuration is persisted to `~/.orion/config.json` (or `$ORION_HOME/config.json`) and can be overridden with `ORION_*` environment variables (such as `ORION_MODEL_NAME`, `ORION_API_BASE`, `ORION_TIMEOUT_SECONDS`, `ORION_ENABLE_HEURISTIC_GATE`).
 
-In a second terminal:
+### Interactive Terminal Session
 
 ```bash
-cd frontend
-npm run dev
+PYTHONPATH=src .venv/bin/python -m adaptive_compiler.cli
 ```
 
-Open `http://localhost:5173` in your browser. All API requests are proxied automatically to `http://localhost:8000`.
+Interactive slash commands:
+- `/help` — Show available session commands
+- `/new`, `/sessions`, `/load <id>`, `/history`, `/clear` — Manage persistent sessions
+- `/ingest <file>`, `/docs` — Ingest `.md`, `.txt`, `.pdf`, or `.html` files and inspect indexed documents
+- `/trace` — Inspect node-by-node execution trace and retrieved chunk scores for the last response
+- `/retry`, `/model <name>`, `/stream`, `/status`, `/exit`
 
-### 3. Run via CLI
+### CLI Commands
+
+| Command | Purpose |
+|---|---|
+| `orion` | Launch the interactive multi-turn terminal session |
+| `orion init` | Initialize ORION state directories and configuration |
+| `orion status` | Display runtime, storage, document, and Ollama integration status |
+| `orion models` | Display active model and discovered local Ollama models |
+| `orion run "<query>"` | Execute a task (supports `--model`, `--source`, `--no-retrieval`, `--no-gate`, `--trace`, `--stream`, `--json`) |
+| `orion ingest <file>` | Ingest and index a Markdown, TXT, PDF, or HTML document |
+| `orion docs list \| remove \| clear` | Inspect or remove indexed documents |
+| `orion config show \| get \| set \| reset` | View or update persisted configuration |
+| `orion logs` | Inspect recent execution logs and node traces (`--limit`, `--task-id`, `--trace`, `--json`) |
+| `orion benchmark` | Run the evaluation benchmark suite across baselines |
+| `orion health` | Check active configuration and model runtime reachability |
+| `orion serve` | Optionally start the FastAPI HTTP adapter |
+
+### Examples
 
 ```bash
-PYTHONPATH=src .venv/bin/python -m adaptive_compiler.cli.main run --query "Explain how binary search works." --model ollama/llama3.1:8b
+# Run a direct task with execution trace
+PYTHONPATH=src .venv/bin/python -m adaptive_compiler.cli run "What is 2+2?" --trace
+
+# Ingest a specification document and query sections
+PYTHONPATH=src .venv/bin/python -m adaptive_compiler.cli ingest spec.md
+PYTHONPATH=src .venv/bin/python -m adaptive_compiler.cli run "Compare Section 9 and Section 15" --trace
+
+# Inspect configuration and recent execution logs
+PYTHONPATH=src .venv/bin/python -m adaptive_compiler.cli config set model_name ollama/rnj-1-16k:latest
+PYTHONPATH=src .venv/bin/python -m adaptive_compiler.cli logs --trace
 ```
 
-### 4. Run Tests
+### Run Tests
 
 ```bash
 .venv/bin/pytest tests/

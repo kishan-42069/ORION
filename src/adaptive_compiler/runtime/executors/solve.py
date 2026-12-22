@@ -113,8 +113,9 @@ async def execute_solve(
     is_fast_reasoning = bool(node.input_payload.get("fast_reasoning", False))
     evidence_ctx = _build_evidence_context(context)
 
+    extra = getattr(services, "extra", None) or {}
     deterministic_enabled = (
-        services.extra.get("enable_deterministic_math", True)
+        extra.get("enable_deterministic_math", True)
         and node.input_payload.get("deterministic_math", True)
     )
     if deterministic_enabled and not evidence_ctx:
@@ -151,13 +152,35 @@ async def execute_solve(
         ),
     )
 
-    response = await services.gateway.complete(
-        messages=[
-            {"role": "system", "content": system},
-            {"role": "user", "content": user_msg},
-        ],
-        config=cfg,
-    )
+    messages = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": user_msg},
+    ]
+    on_token = extra.get("on_token")
+    if (
+        extra.get("stream")
+        and callable(on_token)
+        and (is_direct or is_fast_reasoning)
+        and hasattr(services.gateway, "stream_complete")
+    ):
+        parts: list[str] = []
+        async for delta in services.gateway.stream_complete(messages=messages, config=cfg):
+            parts.append(delta)
+            on_token(delta)
+        content = "".join(parts)
+        from adaptive_compiler.adapters.llm import LLMResponse
+        response = LLMResponse(
+            content=content,
+            model="streamed",
+            prompt_tokens=max(1, sum(len(m["content"].split()) for m in messages)),
+            completion_tokens=max(1, len(content.split())),
+            total_tokens=max(1, sum(len(m["content"].split()) for m in messages) + len(content.split())),
+        )
+    else:
+        response = await services.gateway.complete(
+            messages=messages,
+            config=cfg,
+        )
 
     output = {"answer": response.content, "has_evidence": bool(evidence_ctx)}
     if is_direct or is_fast_reasoning:
