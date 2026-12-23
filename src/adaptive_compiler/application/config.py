@@ -22,7 +22,7 @@ def get_orion_home(home_override: Path | None = None) -> Path:
 
 
 class OrionConfig(BaseSettings):
-    """Unified runtime configuration for CLI and service interfaces."""
+    """Unified runtime configuration for the CLI application."""
 
     model_config = {"env_prefix": "ORION_", "case_sensitive": False}
 

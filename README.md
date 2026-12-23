@@ -75,7 +75,6 @@ ORION is structured into clean, modular layers:
 - **Final Synthesizer (`adaptive_compiler.synthesizer`)**: Anti-injection filtering, provenance tracking, citation integrity checking, and epistemic uncertainty signaling.
 - **Model and Storage Adapters (`adaptive_compiler.adapters`)**: Unified gateways for model inference (`LiteLLM` across Ollama, OpenAI, Anthropic, Gemini, vLLM), embeddings, cross-encoder reranking, and persistent vector/lexical storage (`PostgreSQL + pgvector`).
 - **Evaluation and Observability (`adaptive_compiler.evaluation`, `adaptive_compiler.telemetry`)**: Benchmark harness with 8 baselines and ablation toggles, plus OpenTelemetry span tracing.
-- **Optional Service Adapter (`adaptive_compiler.api`)**: FastAPI HTTP adapter delegating to `OrionRuntime`, retained for programmatic service usage via `orion serve`.
 
 ---
 
@@ -135,7 +134,6 @@ Interactive slash commands:
 | `orion logs` | Inspect recent execution logs and node traces (`--limit`, `--task-id`, `--trace`, `--json`) |
 | `orion benchmark` | Run the evaluation benchmark suite across baselines |
 | `orion health` | Check active configuration and model runtime reachability |
-| `orion serve` | Optionally start the FastAPI HTTP adapter |
 
 ### Examples
 

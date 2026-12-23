@@ -2,7 +2,7 @@
 
 Coordinates configuration, telemetry, TaskProfiler, ReasoningCompiler,
 AsyncExecutionEngine, Adaptive RAG, Verification, Recovery, and Synthesizer.
-Both CLI and FastAPI interfaces invoke this runtime without bypassing ORION.
+CLI commands and interactive sessions invoke this runtime without bypassing ORION.
 """
 
 from __future__ import annotations

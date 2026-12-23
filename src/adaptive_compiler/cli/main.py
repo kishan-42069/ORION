@@ -449,18 +449,6 @@ def cmd_health(
     render_status(console, status)
 
 
-@app.command("serve")
-def cmd_serve(
-    host: str = typer.Option("0.0.0.0", "--host", help="Bind host."),
-    port: int = typer.Option(8000, "--port", help="Bind port."),
-) -> None:
-    """(Optional) Launch the preserved FastAPI HTTP service."""
-    import uvicorn
-
-    from adaptive_compiler.api.server import create_app
-
-    uvicorn.run(create_app(), host=host, port=port)
-
 
 def main() -> None:
     """Entry point for the `orion` CLI command."""

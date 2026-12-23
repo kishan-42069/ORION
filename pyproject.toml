@@ -23,8 +23,6 @@ dependencies = [
     # Document loaders
     "pypdf>=4.0.0",
     "beautifulsoup4>=4.12.0",
-    "fastapi>=0.165.0",
-    "uvicorn>=0.54.0",
     "httpx>=0.28.1",
     "pydantic-settings>=2.0.0",
     "typer>=0.15.0",
